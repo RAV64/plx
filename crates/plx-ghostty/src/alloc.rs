@@ -19,25 +19,27 @@ pub(crate) fn rust() -> *const sys::GhosttyAllocator {
     &raw const RUST.0
 }
 
-/// A `GhosttyAllocator` holds raw pointers, so it is not `Sync`; this one
-/// has a null context and a `'static` vtable of stateless functions, so
-/// sharing it between threads is sound.
-struct Shared(sys::GhosttyAllocator);
+/// `GhosttyAllocator` and its vtable hold raw pointers, so they are not
+/// `Sync`; these have a null context, null reserved slots and a `'static`
+/// vtable of stateless functions, so sharing them between threads is sound.
+struct Shared<T>(T);
 
 // SAFETY: see `Shared`: nothing behind the pointers is mutable or
 // thread-bound.
-unsafe impl Sync for Shared {}
+unsafe impl<T> Sync for Shared<T> {}
 
-static VTABLE: sys::GhosttyAllocatorVtable = sys::GhosttyAllocatorVtable {
+static VTABLE: Shared<sys::GhosttyAllocatorVtable> = Shared(sys::GhosttyAllocatorVtable {
     alloc: Some(alloc),
     resize: Some(resize),
     remap: Some(remap),
     free: Some(free),
-};
+    // Must be null: the library ignores the slots it does not know about.
+    reserved: [ptr::null_mut(); 4],
+});
 
-static RUST: Shared = Shared(sys::GhosttyAllocator {
+static RUST: Shared<sys::GhosttyAllocator> = Shared(sys::GhosttyAllocator {
     ctx: ptr::null_mut(),
-    vtable: &raw const VTABLE,
+    vtable: &raw const VTABLE.0,
 });
 
 /// The alignment Zig passes as a power-of-two exponent.

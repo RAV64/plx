@@ -10,6 +10,7 @@ use plx_emulator::{Autoscroll, CellPx, Past, Position, SelectAt, SelectGesture, 
 use plx_ghostty_sys as sys;
 
 use crate::error::{Error, adopt, check, check_contract};
+use crate::format::{TextFormatter, Trim};
 
 /// The cell size given to libghostty when the client reported none: it
 /// maps positions through pixels, and cells come out exact whatever the
@@ -311,7 +312,6 @@ impl Selector {
 /// The grid reference of the visible cell `at` of `terminal`.
 fn grid_ref_at(terminal: sys::GhosttyTerminal, at: Position) -> sys::GhosttyGridRef {
     let mut grid_ref = sys::GhosttyGridRef {
-        size: size_of::<sys::GhosttyGridRef>(),
         node: ptr::null_mut(),
         x: 0,
         y: 0,
@@ -376,13 +376,36 @@ pub(crate) fn clear(terminal: sys::GhosttyTerminal) {
 
 /// Appends `terminal`'s selected text to `out` (plain, soft wraps joined,
 /// trailing blanks trimmed).
-pub(crate) fn text(terminal: sys::GhosttyTerminal, out: &mut Vec<u8>) -> Selection {
-    format(terminal, ptr::null(), out)
+pub(crate) fn text(
+    terminal: sys::GhosttyTerminal,
+    formatter: &TextFormatter,
+    out: &mut Vec<u8>,
+) -> Selection {
+    let mut selected = empty_selection();
+    // SAFETY: the terminal is live; `DATA_SELECTION` documents a sized
+    // `GhosttySelection` output.
+    let result = unsafe {
+        sys::ghostty_terminal_get(
+            terminal,
+            sys::GhosttyTerminalData::GHOSTTY_TERMINAL_DATA_SELECTION,
+            (&raw mut selected).cast(),
+        )
+    };
+    if result == sys::GhosttyResult::GHOSTTY_NO_VALUE {
+        return Selection::None;
+    }
+    check_contract("ghostty_terminal_get(SELECTION)", result);
+    formatter.append(&selected, Trim::Blanks, out);
+    Selection::Some
 }
 
 /// Appends all of `terminal`'s text, its history then its screen, to `out`
 /// as [`text`] does.
-pub(crate) fn all_text(terminal: sys::GhosttyTerminal, out: &mut Vec<u8>) {
+pub(crate) fn all_text(
+    terminal: sys::GhosttyTerminal,
+    formatter: &TextFormatter,
+    out: &mut Vec<u8>,
+) {
     let mut all = empty_selection();
     // SAFETY: the terminal is live; `all` is a sized out-value.
     let result = unsafe { sys::ghostty_terminal_select_all(terminal, &raw mut all) };
@@ -391,65 +414,21 @@ pub(crate) fn all_text(terminal: sys::GhosttyTerminal, out: &mut Vec<u8>) {
         return;
     }
     check_contract("ghostty_terminal_select_all", result);
-    let _text: Selection = format(terminal, &raw const all, out);
+    formatter.append(&all, Trim::Blanks, out);
 }
 
 /// A selection out-value, before a call fills it in.
 const fn empty_selection() -> sys::GhosttySelection {
     let nowhere = sys::GhosttyGridRef {
-        size: size_of::<sys::GhosttyGridRef>(),
         node: ptr::null_mut(),
         x: 0,
         y: 0,
     };
     sys::GhosttySelection {
-        size: size_of::<sys::GhosttySelection>(),
         start: nowhere,
         end: nowhere,
         rectangle: false,
     }
-}
-
-/// Appends the text of `selection` (null: the terminal's own) to `out`.
-fn format(
-    terminal: sys::GhosttyTerminal,
-    selection: *const sys::GhosttySelection,
-    out: &mut Vec<u8>,
-) -> Selection {
-    let options = sys::GhosttyTerminalSelectionFormatOptions {
-        size: size_of::<sys::GhosttyTerminalSelectionFormatOptions>(),
-        emit: sys::GhosttyFormatterFormat::GHOSTTY_FORMATTER_FORMAT_PLAIN,
-        unwrap: true,
-        trim: true,
-        selection,
-    };
-    let mut bytes: *mut u8 = ptr::null_mut();
-    let mut len = 0_usize;
-    // SAFETY: the terminal is live; `selection` is null or was just
-    // derived from its active screen; the out-pointers are valid; the
-    // buffer is allocated with plx's allocator and freed with it below.
-    let result = unsafe {
-        sys::ghostty_terminal_selection_format_alloc(
-            terminal,
-            crate::alloc::rust(),
-            options,
-            &raw mut bytes,
-            &raw mut len,
-        )
-    };
-    if result == sys::GhosttyResult::GHOSTTY_NO_VALUE {
-        return Selection::None;
-    }
-    check_contract("ghostty_terminal_selection_format_alloc", result);
-    if !bytes.is_null() {
-        // SAFETY: on success `bytes` holds `len` initialised bytes, owned
-        // by us until freed.
-        let formatted = unsafe { core::slice::from_raw_parts(bytes, len) };
-        out.extend_from_slice(formatted);
-        // SAFETY: allocated by the call above with this allocator and length.
-        unsafe { sys::ghostty_free(crate::alloc::rust(), bytes, len) };
-    }
-    Selection::Some
 }
 
 /// Sets option `option` of `event` to `value`.

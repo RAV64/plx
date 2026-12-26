@@ -407,12 +407,21 @@ impl GridSync {
     fn read_cluster(&mut self, len: u32) {
         self.codepoints.clear();
         self.codepoints.resize(widen(len), 0);
-        // The buffer holds exactly `len` entries, as the call requires.
-        let buffer = self.codepoints.as_mut_ptr().cast();
+        // The buffer holds exactly the `len` codepoints the cell has, so
+        // they all fit.
+        let mut buffer = sys::GhosttyCodepointBuffer {
+            ptr: self.codepoints.as_mut_ptr(),
+            cap: self.codepoints.len(),
+            len: 0,
+        };
         self.cell_get(
             "ghostty_render_state_row_cells_get(GRAPHEMES_BUF)",
             sys::GhosttyRenderStateRowCellsData::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF,
-            buffer,
+            (&raw mut buffer).cast(),
+        );
+        contract!(
+            buffer.len == self.codepoints.len(),
+            "a cell has the codepoints its grapheme length says"
         );
         self.chars.clear();
         self.chars
@@ -420,10 +429,7 @@ impl GridSync {
     }
 
     fn read_style(&self) -> Style {
-        let mut style = sys::GhosttyStyle {
-            size: size_of::<sys::GhosttyStyle>(),
-            ..sys::GhosttyStyle::default()
-        };
+        let mut style = sys::GhosttyStyle::default();
         self.cell_get(
             "ghostty_render_state_row_cells_get(STYLE)",
             sys::GhosttyRenderStateRowCellsData::GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE,
@@ -443,18 +449,12 @@ impl GridSync {
             (&raw mut cursor).cast(),
         );
         let shape = match cursor.visual_style {
-            sys::GhosttyRenderStateCursorVisualStyle::GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK => {
-                CursorShape::Block
-            }
+            sys::GhosttyCursorStyle::GHOSTTY_CURSOR_STYLE_BLOCK => CursorShape::Block,
             // The default style every terminal is given (no escape sequence
             // selects a hollow block): the program asked for no shape.
-            sys::GhosttyRenderStateCursorVisualStyle::GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK_HOLLOW => {
-                CursorShape::Default
-            }
-            sys::GhosttyRenderStateCursorVisualStyle::GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_UNDERLINE => {
-                CursorShape::Underline
-            }
-            sys::GhosttyRenderStateCursorVisualStyle::GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BAR => CursorShape::Bar,
+            sys::GhosttyCursorStyle::GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW => CursorShape::Default,
+            sys::GhosttyCursorStyle::GHOSTTY_CURSOR_STYLE_UNDERLINE => CursorShape::Underline,
+            sys::GhosttyCursorStyle::GHOSTTY_CURSOR_STYLE_BAR => CursorShape::Bar,
             other => breach!("the header lists every cursor style, not {}", other.0),
         };
         // The position fields are undefined unless `viewport_has_value`.
@@ -655,48 +655,51 @@ fn convert_width(wide: sys::GhosttyCellWide) -> Width {
 }
 
 fn convert_style(style: &sys::GhosttyStyle) -> Style {
-    let underline = match style.underline {
-        u if u == sys::GhosttySgrUnderline::GHOSTTY_SGR_UNDERLINE_NONE.0 => Underline::None,
-        u if u == sys::GhosttySgrUnderline::GHOSTTY_SGR_UNDERLINE_SINGLE.0 => Underline::Single,
-        u if u == sys::GhosttySgrUnderline::GHOSTTY_SGR_UNDERLINE_DOUBLE.0 => Underline::Double,
-        u if u == sys::GhosttySgrUnderline::GHOSTTY_SGR_UNDERLINE_CURLY.0 => Underline::Curly,
-        u if u == sys::GhosttySgrUnderline::GHOSTTY_SGR_UNDERLINE_DOTTED.0 => Underline::Dotted,
-        u if u == sys::GhosttySgrUnderline::GHOSTTY_SGR_UNDERLINE_DASHED.0 => Underline::Dashed,
-        other => breach!("the header lists every underline style, not {}", other),
-    };
+    let bits = u32::from(style.flags);
+    // `GHOSTTY_STYLE_UNDERLINE()`, a macro bindgen cannot bind.
+    let underline =
+        match (bits & sys::GHOSTTY_STYLE_UNDERLINE_MASK) >> sys::GHOSTTY_STYLE_UNDERLINE_SHIFT {
+            u if u == sys::GhosttySgrUnderline::GHOSTTY_SGR_UNDERLINE_NONE.0 => Underline::None,
+            u if u == sys::GhosttySgrUnderline::GHOSTTY_SGR_UNDERLINE_SINGLE.0 => Underline::Single,
+            u if u == sys::GhosttySgrUnderline::GHOSTTY_SGR_UNDERLINE_DOUBLE.0 => Underline::Double,
+            u if u == sys::GhosttySgrUnderline::GHOSTTY_SGR_UNDERLINE_CURLY.0 => Underline::Curly,
+            u if u == sys::GhosttySgrUnderline::GHOSTTY_SGR_UNDERLINE_DOTTED.0 => Underline::Dotted,
+            u if u == sys::GhosttySgrUnderline::GHOSTTY_SGR_UNDERLINE_DASHED.0 => Underline::Dashed,
+            other => breach!("the header lists every underline style, not {}", other),
+        };
 
     let flags = [
-        (style.bold, Attrs::BOLD),
-        (style.italic, Attrs::ITALIC),
-        (style.faint, Attrs::FAINT),
-        (style.blink, Attrs::BLINK),
-        (style.inverse, Attrs::INVERSE),
-        (style.invisible, Attrs::INVISIBLE),
-        (style.strikethrough, Attrs::STRIKETHROUGH),
-        (style.overline, Attrs::OVERLINE),
+        (sys::GHOSTTY_STYLE_FLAG_BOLD, Attrs::BOLD),
+        (sys::GHOSTTY_STYLE_FLAG_ITALIC, Attrs::ITALIC),
+        (sys::GHOSTTY_STYLE_FLAG_FAINT, Attrs::FAINT),
+        (sys::GHOSTTY_STYLE_FLAG_BLINK, Attrs::BLINK),
+        (sys::GHOSTTY_STYLE_FLAG_INVERSE, Attrs::INVERSE),
+        (sys::GHOSTTY_STYLE_FLAG_INVISIBLE, Attrs::INVISIBLE),
+        (sys::GHOSTTY_STYLE_FLAG_STRIKETHROUGH, Attrs::STRIKETHROUGH),
+        (sys::GHOSTTY_STYLE_FLAG_OVERLINE, Attrs::OVERLINE),
     ];
     let attrs = flags
         .into_iter()
-        .filter(|(set, _)| *set)
+        .filter(|(flag, _)| bits & flag != 0)
         .fold(Attrs::empty(), |attrs, (_, attr)| attrs.with(attr));
 
     Style {
-        fg: convert_color(&style.fg_color),
-        bg: convert_color(&style.bg_color),
-        underline_color: convert_color(&style.underline_color),
+        fg: convert_color(style.fg_color),
+        bg: convert_color(style.bg_color),
+        underline_color: convert_color(style.underline_color),
         underline,
         attrs,
     }
 }
 
-fn convert_color(color: &sys::GhosttyStyleColor) -> Color {
-    match color.tag {
-        sys::GhosttyStyleColorTag::GHOSTTY_STYLE_COLOR_NONE => Color::Default,
+fn convert_color(color: sys::GhosttyStyleColor) -> Color {
+    use sys::GhosttyStyleColorTag as Tag;
+    // A one-byte field in the frozen style layout, holding a tag value.
+    match sys::GhosttyStyleColorTag(color.tag.into()) {
+        Tag::GHOSTTY_STYLE_COLOR_NONE => Color::Default,
         // SAFETY: the tag says the union holds a palette index.
-        sys::GhosttyStyleColorTag::GHOSTTY_STYLE_COLOR_PALETTE => {
-            Color::Palette(unsafe { color.value.palette })
-        }
-        sys::GhosttyStyleColorTag::GHOSTTY_STYLE_COLOR_RGB => {
+        Tag::GHOSTTY_STYLE_COLOR_PALETTE => Color::Palette(unsafe { color.value.palette }),
+        Tag::GHOSTTY_STYLE_COLOR_RGB => {
             // SAFETY: the tag says the union holds an RGB value.
             let rgb = unsafe { color.value.rgb };
             Color::Rgb(Rgb {

@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use bindgen::EnumVariation;
+use bindgen::callbacks::ParseCallbacks;
 
 use crate::Failure;
 
@@ -22,7 +23,7 @@ pub(crate) fn run(root: &Path) -> Result<(), Failure> {
     if !header.is_file() {
         return Err(Failure(format!("{} does not exist", header.display())));
     }
-    let version = pc_version(&dir.join("share/pkgconfig/libghostty-vt-static.pc"))?;
+    let version = pc_version(&dir.join("lib/pkgconfig/libghostty-vt-static.pc"))?;
 
     let bindings = bindgen::Builder::default()
         .header(path_str(&header)?)
@@ -31,7 +32,11 @@ pub(crate) fn run(root: &Path) -> Result<(), Failure> {
         .allowlist_function("ghostty_.*")
         .allowlist_type("Ghostty.*")
         .allowlist_var("GHOSTTY_.*")
-        // plx builds libghostty-vt without kitty graphics
+        // Evaluate macros the plain parser skips, such as the casts in
+        // `GHOSTTY_STYLE_FLAG_*`, with clang itself.
+        .clang_macro_fallback()
+        .parse_callbacks(Box::new(DoxygenCode))
+        // plx turns kitty graphics off on every terminal
         // (plx_ghostty::Feature); leaving these out turns any accidental use
         // into a compile error. The glyph protocol has no functions to drop.
         .blocklist_function("ghostty_kitty_graphics_.*")
@@ -72,6 +77,46 @@ pub(crate) fn run(root: &Path) -> Result<(), Failure> {
     fs::write(&output, out)?;
     eprintln!("wrote {}", output.display());
     Ok(())
+}
+
+/// Turns Doxygen's `@code{.c}` ... `@endcode` into fenced Markdown blocks
+/// tagged with their language, so rustdoc neither runs C samples as
+/// doctests (an indented line in one reads as a Rust block) nor shows them
+/// as prose.
+#[derive(Debug)]
+struct DoxygenCode;
+
+impl ParseCallbacks for DoxygenCode {
+    fn process_comment(&self, comment: &str) -> Option<String> {
+        if !comment.contains("@code") {
+            return None;
+        }
+        let mut out = String::with_capacity(comment.len());
+        for line in comment.split_inclusive('\n') {
+            let trimmed = line.trim();
+            let fence = trimmed.strip_prefix("@code").map_or_else(
+                || (trimmed == "@endcode").then(|| String::from("```")),
+                |rest| {
+                    let lang = rest
+                        .strip_prefix("{.")
+                        .and_then(|rest| rest.strip_suffix('}'))
+                        .unwrap_or("text");
+                    Some(format!("```{lang}"))
+                },
+            );
+            match fence {
+                Some(fence) => {
+                    out.extend(line.chars().take_while(|c| *c != '\n' && c.is_whitespace()));
+                    out.push_str(&fence);
+                    if line.ends_with('\n') {
+                        out.push('\n');
+                    }
+                }
+                None => out.push_str(line),
+            }
+        }
+        Some(out)
+    }
 }
 
 fn pc_version(pc: &Path) -> Result<String, Failure> {

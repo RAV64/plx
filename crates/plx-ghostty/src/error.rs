@@ -27,6 +27,8 @@ pub enum Code {
     IoError,
     LimitExceeded,
     Rejected,
+    /// The library was built without the feature the call needs.
+    Unsupported,
     /// A code this build of plx does not know; the raw value is kept.
     Unrecognised(i32),
 }
@@ -41,6 +43,7 @@ impl Code {
             sys::GhosttyResult::GHOSTTY_IO_ERROR => Self::IoError,
             sys::GhosttyResult::GHOSTTY_LIMIT_EXCEEDED => Self::LimitExceeded,
             sys::GhosttyResult::GHOSTTY_REJECTED => Self::Rejected,
+            sys::GhosttyResult::GHOSTTY_UNSUPPORTED => Self::Unsupported,
             other => Self::Unrecognised(other.0),
         }
     }
@@ -69,11 +72,6 @@ pub enum BuildError {
         linked: &'static str,
         pinned: &'static str,
     },
-
-    #[error(
-        "the linked libghostty-vt was built with {0}, which plx's flake compiles out (-Dvt-features=-{0})"
-    )]
-    CompiledIn(crate::Feature),
 }
 
 /// A call that can genuinely fail: its result as a `Result`, naming the call.

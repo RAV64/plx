@@ -1,7 +1,7 @@
 # Developing plx
 
 plx is a terminal multiplexer for Linux on x86-64-v3, built on libghostty-vt
-(Ghostty v1.4.0, pinned in `flake.nix`).
+(Ghostty vt-1.1.0, pinned in `flake.nix`).
 
 ## Shape
 
@@ -80,8 +80,9 @@ Everything runs inside the flake's dev shell (`nix develop`). It provides:
 - `cargo-nextest`, `cargo-deny`, `cargo-mutants`;
 - `perf`, `valgrind`, `taskset`;
 - libclang for the bindings generator;
-- `PLX_GHOSTTY_VT_DIR`, the libghostty-vt build from the pinned Ghostty
-  input (ReleaseSafe, with `plx_ghostty::Feature::COMPILED_OUT` compiled out).
+- `PLX_GHOSTTY_VT_DIR`, Ghostty's stock ReleaseSafe libghostty-vt build
+  from the pinned input; every terminal turns off
+  `plx_ghostty::Feature::DISABLED` when it is created.
 
 The first `nix develop` after a pin change builds libghostty-vt with Zig. After
 that it lives in the Nix store and is never rebuilt until the pin changes.
@@ -197,7 +198,8 @@ Facts that hold for the hot paths:
 
 ## Bumping libghostty
 
-1. Change `inputs.ghostty.url` in `flake.nix` and run `nix flake update ghostty`.
+1. Change `inputs.ghostty.url` in `flake.nix` to the new `vt-X.Y.Z` tag and
+   run `nix flake update ghostty`.
 2. Re-enter the dev shell; this builds the new libghostty-vt once.
 3. Regenerate the committed bindings:
    `cargo run --manifest-path xtask/Cargo.toml -- ghostty-bindings`

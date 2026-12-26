@@ -56,30 +56,66 @@ impl KeyEncoder {
         let mut text = [0_u8; 4];
         let utf8 = physical.text.map(|c| c.encode_utf8(&mut text).as_bytes());
         let alt_esc_prefix = true;
+        let utf8 = utf8.map_or(
+            sys::GhosttyString {
+                ptr: ptr::null(),
+                len: 0,
+            },
+            |bytes| sys::GhosttyString {
+                ptr: bytes.as_ptr(),
+                len: bytes.len(),
+            },
+        );
+        // Each setter fails only for a null handle or an out-of-range enum,
+        // which live handles and the converters below rule out.
         // SAFETY: both handles are live and owned by `self`; `terminal` is live
         // (the emulator passes its own). `utf8` borrows `text`, which outlives
         // the encode call below, and the event does not keep the pointer past
         // it (we overwrite it on every call).
         unsafe {
-            sys::ghostty_key_encoder_setopt_from_terminal(encoder, terminal);
-            // xterm's metaSendsEscape: Alt+x sends ESC x.
-            sys::ghostty_key_encoder_setopt(
-                encoder,
-                sys::GhosttyKeyEncoderOption::GHOSTTY_KEY_ENCODER_OPT_ALT_ESC_PREFIX,
-                (&raw const alt_esc_prefix).cast(),
+            check_contract(
+                "ghostty_key_encoder_set_from_terminal",
+                sys::ghostty_key_encoder_set_from_terminal(encoder, terminal),
             );
-            sys::ghostty_key_event_set_action(event, action(key.action));
-            sys::ghostty_key_event_set_key(event, physical.key);
-            sys::ghostty_key_event_set_mods(event, physical.mods);
-            sys::ghostty_key_event_set_consumed_mods(event, physical.consumed);
-            sys::ghostty_key_event_set_composing(event, false);
-            let (text_ptr, text_len) = utf8.map_or((ptr::null(), 0), |bytes| {
-                (bytes.as_ptr().cast(), bytes.len())
-            });
-            sys::ghostty_key_event_set_utf8(event, text_ptr, text_len);
-            sys::ghostty_key_event_set_unshifted_codepoint(
-                event,
-                physical.unshifted.map_or(0, u32::from),
+            // xterm's metaSendsEscape: Alt+x sends ESC x.
+            check_contract(
+                "ghostty_key_encoder_set(ALT_ESC_PREFIX)",
+                sys::ghostty_key_encoder_set(
+                    encoder,
+                    sys::GhosttyKeyEncoderOption::GHOSTTY_KEY_ENCODER_OPT_ALT_ESC_PREFIX,
+                    (&raw const alt_esc_prefix).cast(),
+                ),
+            );
+            check_contract(
+                "ghostty_key_event_set_action",
+                sys::ghostty_key_event_set_action(event, action(key.action)),
+            );
+            check_contract(
+                "ghostty_key_event_set_key",
+                sys::ghostty_key_event_set_key(event, physical.key),
+            );
+            check_contract(
+                "ghostty_key_event_set_mods",
+                sys::ghostty_key_event_set_mods(event, physical.mods),
+            );
+            check_contract(
+                "ghostty_key_event_set_consumed_mods",
+                sys::ghostty_key_event_set_consumed_mods(event, physical.consumed),
+            );
+            check_contract(
+                "ghostty_key_event_set_composing",
+                sys::ghostty_key_event_set_composing(event, false),
+            );
+            check_contract(
+                "ghostty_key_event_set_utf8",
+                sys::ghostty_key_event_set_utf8(event, utf8),
+            );
+            check_contract(
+                "ghostty_key_event_set_unshifted_codepoint",
+                sys::ghostty_key_event_set_unshifted_codepoint(
+                    event,
+                    physical.unshifted.map_or(0, u32::from),
+                ),
             );
         }
         let result = encode_with_retry(out, |buf, cap, written| {
@@ -207,28 +243,53 @@ impl MouseEncoder {
         };
         let encoder = self.encoder.0.as_ptr();
         let event = self.event.0.as_ptr();
+        // Each call fails only for a null handle or an out-of-range enum.
         // SAFETY: both handles are live and owned by `self`; `terminal` is
         // live (the emulator passes its own). Each option's value has the
         // type its documentation names, and lives across the call.
         unsafe {
-            sys::ghostty_mouse_encoder_setopt_from_terminal(encoder, terminal);
-            sys::ghostty_mouse_encoder_setopt(
-                encoder,
-                sys::GhosttyMouseEncoderOption::GHOSTTY_MOUSE_ENCODER_OPT_SIZE,
-                (&raw const size).cast(),
+            check_contract(
+                "ghostty_mouse_encoder_set_from_terminal",
+                sys::ghostty_mouse_encoder_set_from_terminal(encoder, terminal),
             );
-            sys::ghostty_mouse_encoder_setopt(
-                encoder,
-                sys::GhosttyMouseEncoderOption::GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED,
-                (&raw const pressed).cast(),
+            check_contract(
+                "ghostty_mouse_encoder_set(SIZE)",
+                sys::ghostty_mouse_encoder_set(
+                    encoder,
+                    sys::GhosttyMouseEncoderOption::GHOSTTY_MOUSE_ENCODER_OPT_SIZE,
+                    (&raw const size).cast(),
+                ),
             );
-            sys::ghostty_mouse_event_set_action(event, mouse_action(mouse.action));
+            check_contract(
+                "ghostty_mouse_encoder_set(ANY_BUTTON_PRESSED)",
+                sys::ghostty_mouse_encoder_set(
+                    encoder,
+                    sys::GhosttyMouseEncoderOption::GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED,
+                    (&raw const pressed).cast(),
+                ),
+            );
+            check_contract(
+                "ghostty_mouse_event_set_action",
+                sys::ghostty_mouse_event_set_action(event, mouse_action(mouse.action)),
+            );
             match mouse_button(mouse.button) {
-                Some(button) => sys::ghostty_mouse_event_set_button(event, button),
-                None => sys::ghostty_mouse_event_clear_button(event),
+                Some(button) => check_contract(
+                    "ghostty_mouse_event_set_button",
+                    sys::ghostty_mouse_event_set_button(event, button),
+                ),
+                None => check_contract(
+                    "ghostty_mouse_event_clear_button",
+                    sys::ghostty_mouse_event_clear_button(event),
+                ),
             }
-            sys::ghostty_mouse_event_set_mods(event, ghostty_mods(mouse.mods));
-            sys::ghostty_mouse_event_set_position(event, position);
+            check_contract(
+                "ghostty_mouse_event_set_mods",
+                sys::ghostty_mouse_event_set_mods(event, ghostty_mods(mouse.mods)),
+            );
+            check_contract(
+                "ghostty_mouse_event_set_position",
+                sys::ghostty_mouse_event_set_position(event, position),
+            );
         }
         let result = encode_with_retry(out, |buf, cap, written| {
             // SAFETY: the handles are live; `buf` is valid for `cap` bytes
@@ -343,7 +404,7 @@ pub(crate) fn encode_paste(text: &str, mode: PasteMode, scratch: &mut Vec<u8>, o
 /// final call's result; on failure nothing is appended.
 fn encode_with_retry(
     out: &mut Vec<u8>,
-    mut encode: impl FnMut(*mut c_char, usize, *mut usize) -> sys::GhosttyResult,
+    mut encode: impl FnMut(*mut u8, usize, *mut usize) -> sys::GhosttyResult,
 ) -> sys::GhosttyResult {
     let mut inline = [0_u8; INLINE_BYTES];
     let mut written = 0_usize;

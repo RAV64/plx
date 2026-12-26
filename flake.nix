@@ -7,10 +7,11 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # libghostty-vt source pin. Do not make it follow our
-    # nixpkgs: Ghostty pins its own Zig 0.17 toolchain. Bumping this pin means
-    # regenerating crates/plx-ghostty-sys/src/bindings.rs (see xtask/).
-    ghostty.url = "github:ghostty-org/ghostty/v1.4.0";
+    # libghostty-vt release pin (Ghostty tags these `vt-X.Y.Z`). Do not make
+    # it follow our nixpkgs: Ghostty pins its own Zig toolchain. Bumping this
+    # pin means regenerating crates/plx-ghostty-sys/src/bindings.rs (see
+    # xtask/).
+    ghostty.url = "github:ghostty-org/ghostty/vt-1.1.0";
   };
 
   outputs =
@@ -27,17 +28,13 @@
         overlays = [ rust-overlay.overlays.default ];
       };
 
-      # ReleaseSafe keeps Zig's runtime safety checks. The -Dvt-features list
-      # must match plx_ghostty::Feature::COMPILED_OUT (a test checks): kitty
-      # graphics is verified through ghostty_build_info() at startup; the
-      # glyph protocol, which build info cannot report, is also turned off on
-      # every terminal.
-      libghostty-vt = ghostty.packages.${system}.libghostty-vt-releasesafe.overrideAttrs (old: {
-        zigBuildFlags = old.zigBuildFlags ++ [ "-Dvt-features=-kitty-graphics,-glyph-protocol" ];
-      });
+      # Ghostty's stock ReleaseSafe build, which keeps Zig's runtime safety
+      # checks. Every feature is compiled in; plx_ghostty::Feature::DISABLED
+      # lists the ones plx turns off on every terminal at runtime.
+      libghostty-vt = ghostty.packages.${system}.libghostty-vt-releasesafe;
 
       # The dev shell's nightly; the package builds with the same compiler.
-      nightly = pkgs.rust-bin.nightly."2026-10-27";
+      nightly = pkgs.rust-bin.nightly."2026-12-25";
       rustPlatform = pkgs.makeRustPlatform {
         cargo = nightly.minimal;
         rustc = nightly.minimal;

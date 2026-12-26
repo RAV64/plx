@@ -95,7 +95,8 @@ fn structs_match_the_linked_library() {
             alloc,
             resize,
             remap,
-            free
+            free,
+            reserved
         }
     );
     check_struct!(m, GhosttyBuffer { ptr, cap, len });
@@ -104,19 +105,11 @@ fn structs_match_the_linked_library() {
     check_struct!(
         m,
         GhosttyStyle {
-            size,
             fg_color,
             bg_color,
             underline_color,
-            bold,
-            italic,
-            faint,
-            blink,
-            inverse,
-            invisible,
-            strikethrough,
-            overline,
-            underline,
+            flags,
+            reserved,
         }
     );
     check_struct!(
@@ -183,6 +176,7 @@ fn enums_match_the_linked_library() {
             GHOSTTY_IO_ERROR,
             GHOSTTY_LIMIT_EXCEEDED,
             GHOSTTY_REJECTED,
+            GHOSTTY_UNSUPPORTED,
             GHOSTTY_RESULT_MAX_VALUE,
         }
     );
@@ -219,12 +213,12 @@ fn enums_match_the_linked_library() {
     );
     check_enum!(
         m,
-        GhosttyRenderStateCursorVisualStyle {
-            GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BAR,
-            GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK,
-            GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_UNDERLINE,
-            GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BLOCK_HOLLOW,
-            GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_MAX_VALUE,
+        GhosttyCursorStyle {
+            GHOSTTY_CURSOR_STYLE_BAR,
+            GHOSTTY_CURSOR_STYLE_BLOCK,
+            GHOSTTY_CURSOR_STYLE_UNDERLINE,
+            GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW,
+            GHOSTTY_CURSOR_STYLE_MAX_VALUE,
         }
     );
     check_enum!(

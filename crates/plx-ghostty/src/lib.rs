@@ -1,7 +1,7 @@
 //! The libghostty-vt adapter.
 //!
 //! [`GhosttyEmulator`] implements [`plx_emulator::Emulator`] on top of
-//! libghostty-vt from Ghostty v1.4.0. Nothing from the C API escapes this
+//! libghostty-vt 1.1.0. Nothing from the C API escapes this
 //! crate: callers see only plx value types and [`Error`].
 //!
 //! A `GhosttyEmulator` is neither `Send` nor `Sync`. The C API allows moving
@@ -17,6 +17,7 @@
 mod alloc;
 mod build;
 mod error;
+mod format;
 mod input;
 mod search;
 mod selection;

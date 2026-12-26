@@ -11,6 +11,7 @@ use plx_emulator::{Case, Change, Count, SearchDirection, SearchOptions, SearchSt
 use plx_ghostty_sys as sys;
 
 use crate::error::{adopt, check_contract, widen};
+use crate::format::{TextFormatter, Trim};
 
 /// A match's cells in one row of the view, `start..=end`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +100,7 @@ impl Searcher {
     pub(crate) fn set(
         &mut self,
         terminal: sys::GhosttyTerminal,
+        formatter: &TextFormatter,
         needle: &str,
         options: SearchOptions,
         view: View,
@@ -135,7 +137,7 @@ impl Searcher {
         self.needle.clear();
         self.needle.extend_from_slice(needle.as_bytes());
         self.counted = None;
-        let _marks: Change = self.refresh(terminal, view, Recount::Now);
+        let _marks: Change = self.refresh(terminal, formatter, view, Recount::Now);
     }
 
     /// Selects the next match `direction` that the options accept and
@@ -143,6 +145,7 @@ impl Searcher {
     pub(crate) fn select(
         &mut self,
         terminal: sys::GhosttyTerminal,
+        formatter: &TextFormatter,
         direction: SearchDirection,
         view: View,
     ) {
@@ -150,23 +153,22 @@ impl Searcher {
             return;
         };
         let search = handle.0.as_ptr();
-        let option = match direction {
-            SearchDirection::Older => sys::GhosttySearchOption::GHOSTTY_SEARCH_OPT_SELECT_NEXT,
-            SearchDirection::Newer => sys::GhosttySearchOption::GHOSTTY_SEARCH_OPT_SELECT_PREV,
+        let select = match direction {
+            SearchDirection::Older => sys::ghostty_search_select_next,
+            SearchDirection::Newer => sys::ghostty_search_select_prev,
         };
         // At most once round every match: the options may accept none.
         let mut steps = 1_usize;
         let mut step = 0_usize;
         while step < steps {
-            // SAFETY: the search is live and bound to the live terminal; the
-            // select options take a null value. It catches up with the
-            // terminal first.
-            let result = unsafe { sys::ghostty_search_set(search, option, ptr::null()) };
+            // SAFETY: the search is live and bound to the live terminal. It
+            // catches up with the terminal first.
+            let result = unsafe { select(search) };
             if result == sys::GhosttyResult::GHOSTTY_NO_VALUE {
                 // No matches at all.
                 break;
             }
-            check_contract("ghostty_search_set(SELECT)", result);
+            check_contract("ghostty_search_select_next/prev", result);
             if step == 0 {
                 steps = get_usize(
                     search,
@@ -175,13 +177,13 @@ impl Searcher {
             }
             let selected = selected_or_none(search)
                 .or_contract("a search that just selected a match has one selected");
-            if self.accepts(terminal, &selected) {
+            if self.accepts(terminal, formatter, &selected) {
                 scroll_into_view(terminal, &selected, view);
                 break;
             }
             step += 1;
         }
-        let _marks: Change = self.refresh(terminal, view, Recount::Now);
+        let _marks: Change = self.refresh(terminal, formatter, view, Recount::Now);
     }
 
     /// Catches up with the terminal: the count, and the marks in `view`.
@@ -189,6 +191,7 @@ impl Searcher {
     pub(crate) fn refresh(
         &mut self,
         terminal: sys::GhosttyTerminal,
+        formatter: &TextFormatter,
         view: View,
         recount: Recount,
     ) -> Change {
@@ -201,8 +204,8 @@ impl Searcher {
                 sys::ghostty_search_run(search)
             });
             let selected = selected_or_none(search);
-            self.count(terminal, search, selected, recount);
-            self.mark(terminal, search, selected, view);
+            self.count(terminal, formatter, search, selected, recount);
+            self.mark(terminal, formatter, search, selected, view);
         }
         if self.marks == self.previous {
             Change::Unchanged
@@ -219,6 +222,7 @@ impl Searcher {
     fn count(
         &mut self,
         terminal: sys::GhosttyTerminal,
+        formatter: &TextFormatter,
         search: sys::GhosttySearch,
         selected: Option<sys::GhosttySelection>,
         recount: Recount,
@@ -255,7 +259,7 @@ impl Searcher {
             let mut total = 0_usize;
             let mut position = None;
             for found in &matches {
-                if self.accepts(terminal, found) {
+                if self.accepts(terminal, formatter, found) {
                     total += 1;
                     if selected.is_some_and(|s| same_start(&s, found)) {
                         position = Some(total);
@@ -274,6 +278,7 @@ impl Searcher {
     fn mark(
         &mut self,
         terminal: sys::GhosttyTerminal,
+        formatter: &TextFormatter,
         search: sys::GhosttySearch,
         selected: Option<sys::GhosttySelection>,
         view: View,
@@ -285,7 +290,7 @@ impl Searcher {
         let matches = core::mem::take(&mut self.matches);
         let top = viewport_top(terminal);
         for found in &matches {
-            if !self.accepts(terminal, found) {
+            if !self.accepts(terminal, formatter, found) {
                 continue;
             }
             let kind = if selected.is_some_and(|s| same_start(&s, found)) {
@@ -348,10 +353,16 @@ impl Searcher {
     }
 
     /// Whether the options accept `found`, a match libghostty found.
-    fn accepts(&mut self, terminal: sys::GhosttyTerminal, found: &sys::GhosttySelection) -> bool {
+    fn accepts(
+        &mut self,
+        terminal: sys::GhosttyTerminal,
+        formatter: &TextFormatter,
+        found: &sys::GhosttySelection,
+    ) -> bool {
         let options = self.status.options;
         if options.case == Case::Matched {
-            format(terminal, found, &mut self.text);
+            self.text.clear();
+            formatter.append(found, Trim::Nothing, &mut self.text);
             if self.text != self.needle {
                 return false;
             }
@@ -401,13 +412,11 @@ fn saturate(n: usize) -> u32 {
 
 const fn empty_selection() -> sys::GhosttySelection {
     let empty = sys::GhosttyGridRef {
-        size: size_of::<sys::GhosttyGridRef>(),
         node: ptr::null_mut(),
         x: 0,
         y: 0,
     };
     sys::GhosttySelection {
-        size: size_of::<sys::GhosttySelection>(),
         start: empty,
         end: empty,
         rectangle: false,
@@ -592,44 +601,6 @@ fn ordered(
     ordered
 }
 
-/// Replaces `out` with the plain text of `found`, soft wraps joined.
-fn format(terminal: sys::GhosttyTerminal, found: &sys::GhosttySelection, out: &mut Vec<u8>) {
-    let options = sys::GhosttyTerminalSelectionFormatOptions {
-        size: size_of::<sys::GhosttyTerminalSelectionFormatOptions>(),
-        emit: sys::GhosttyFormatterFormat::GHOSTTY_FORMATTER_FORMAT_PLAIN,
-        unwrap: true,
-        trim: false,
-        selection: found,
-    };
-    out.clear();
-    loop {
-        let mut written = 0_usize;
-        // SAFETY: the terminal is live; `found` is a fresh match on its
-        // active screen; the buffer is the vector's capacity.
-        let result = unsafe {
-            sys::ghostty_terminal_selection_format_buf(
-                terminal,
-                options,
-                out.as_mut_ptr(),
-                out.capacity(),
-                &raw mut written,
-            )
-        };
-        if result == sys::GhosttyResult::GHOSTTY_OUT_OF_SPACE {
-            out.reserve(written);
-            continue;
-        }
-        check_contract("ghostty_terminal_selection_format_buf", result);
-        contract!(
-            written <= out.capacity(),
-            "formatted text fits the buffer it was written to"
-        );
-        // SAFETY: the call initialised `written` bytes, within capacity.
-        unsafe { out.set_len(written) };
-        return;
-    }
-}
-
 /// Where `at` is among all rows, the oldest history row first.
 fn screen_point(terminal: sys::GhosttyTerminal, at: &sys::GhosttyGridRef) -> Point {
     let mut point = sys::GhosttyPointCoordinate::default();
@@ -681,13 +652,15 @@ fn scroll_into_view(terminal: sys::GhosttyTerminal, found: &sys::GhosttySelectio
     let target = y.saturating_sub(rows / 2);
     let signed = |n: usize| isize::try_from(n).or_bug("a row count fits isize");
     let behavior = sys::GhosttyTerminalScrollViewport {
-        tag: sys::GhosttyTerminalScrollViewportTag::GHOSTTY_SCROLL_VIEWPORT_DELTA,
+        tag: sys::GhosttyTerminalScrollViewportTag::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA,
         value: sys::GhosttyTerminalScrollViewportValue {
             delta: signed(target) - signed(top),
         },
     };
     // SAFETY: the terminal is live; DELTA reads the `delta` field written.
-    unsafe { sys::ghostty_terminal_scroll_viewport(terminal, behavior) };
+    check_contract("ghostty_terminal_scroll_viewport", unsafe {
+        sys::ghostty_terminal_scroll_viewport(terminal, behavior)
+    });
 }
 
 /// An owned search, bound to its emulator's terminal.

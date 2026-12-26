@@ -135,11 +135,10 @@ fn invoke(invocation: Invocation) -> Result<ExitCode, MainError> {
         Invocation::Version => {
             let info = plx_ghostty::verify_build()?;
             show(format_args!(
-                "plx {}\nlibghostty-vt {} ({:?}, kitty graphics: {:?}, tmux control mode: {:?})\n",
+                "plx {}\nlibghostty-vt {} ({:?}, tmux control mode: {:?})\n",
                 env!("CARGO_PKG_VERSION"),
                 info.version,
                 info.optimize,
-                info.kitty_graphics,
                 info.tmux_control_mode,
             ))?;
             Ok(ExitCode::SUCCESS)

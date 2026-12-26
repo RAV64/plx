@@ -11,8 +11,8 @@ publish = false
 
 [dependencies]
 bindgen = "0.73.2"
-proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
-toml = "1.1.8"
+proc-macro2 = { version = "1.0.109", features = ["span-locations"] }
+toml = "1.2.3"
 
 # Standalone workspace, so it cannot inherit [workspace.lints]: this is a
 # mirror of it, and `xtask lint` fails when the two drift apart. Edit the

@@ -38,7 +38,7 @@ fn main() -> Result<(), BuildError> {
         )));
     }
 
-    let pc_path = dir.join("share/pkgconfig/libghostty-vt-static.pc");
+    let pc_path = dir.join("lib/pkgconfig/libghostty-vt-static.pc");
     let pc = fs::read_to_string(&pc_path)
         .map_err(|e| BuildError(format!("cannot read {}: {e}", pc_path.display())))?;
     let private_libs =

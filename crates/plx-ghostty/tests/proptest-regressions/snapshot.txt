@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 985e0e0e1576234c93723e7daa222c533d03bb336772d942aead63de63578bed # shrinks to size = GridSize { cols: 2, rows: 6 }, options = Options { scrollback: Bytes(1048576), continuation_max_bytes: 4096, grapheme_clustering: Enabled }, (bytes, cut) = ([], 0), suffix = [27, 91, 52, 84, 240, 159, 145, 169, 226, 128, 141, 240, 159, 146, 187, 27, 55, 27, 91, 63, 50, 53, 108, 68, 94, 78, 39, 34, 55]

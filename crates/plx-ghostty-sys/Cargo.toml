@@ -1,6 +1,6 @@
 [package]
 name = "plx-ghostty-sys"
-description = "Raw FFI bindings to libghostty-vt from Ghostty v1.4.0"
+description = "Raw FFI bindings to libghostty-vt vt-1.1.0"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

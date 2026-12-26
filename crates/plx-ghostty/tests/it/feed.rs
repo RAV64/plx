@@ -217,13 +217,20 @@ fn erasing_keeps_the_background_colour() {
 }
 
 #[test]
-fn compiled_out_protocols_never_answer() {
+fn disabled_protocols_never_answer() {
     let mut emulator = crate::emulator(crate::size(20, 4));
     let mut effects = Effects::default();
-    // Glyph protocol support query, and a kitty graphics query.
-    effects.feed(&mut emulator, b"\x1b_25a1;s\x1b\\");
-    effects.feed(&mut emulator, b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
-    assert_eq!(effects, Effects::default());
+    let glyph_query = b"\x1b_25a1;s\x1b\\";
+    let kitty_query = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
+    effects.feed(&mut emulator, glyph_query);
+    effects.feed(&mut emulator, kitty_query);
+    // They stay off on the alternate screen and after a full reset.
+    effects.feed(&mut emulator, b"\x1b[?1049h");
+    effects.feed(&mut emulator, kitty_query);
+    effects.feed(&mut emulator, b"\x1bc");
+    effects.feed(&mut emulator, glyph_query);
+    effects.feed(&mut emulator, kitty_query);
+    assert_eq!(effects.replies, b"");
 }
 
 /// A program printing endless unique truecolor styles and unique grapheme

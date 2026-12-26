@@ -18,6 +18,7 @@ use plx_ghostty_sys as sys;
 
 use crate::build::Feature;
 use crate::error::{Error, adopt, check, check_contract, header_u16};
+use crate::format::TextFormatter;
 use crate::input::{self, KeyEncoder, MouseEncoder, PasteMode};
 use crate::search::{Recount, Searcher, View};
 use crate::selection::{self, Selector, Surface};
@@ -108,6 +109,8 @@ pub struct GhosttyEmulator {
     // Field order is drop order: the terminal goes first, so no callback can
     // run after the sink it writes into has been freed.
     terminal: TerminalHandle,
+    /// Plain text for the selection, history and case-matched search.
+    formatter: TextFormatter,
     sync: GridSync,
     keys: KeyEncoder,
     mouse: MouseEncoder,
@@ -234,6 +237,7 @@ impl GhosttyEmulator {
     /// When libghostty-vt cannot create the render state or key encoder.
     fn wire(terminal: TerminalHandle, size: GridSize) -> Result<Self, Error> {
         let emulator = Self {
+            formatter: TextFormatter::new(terminal.as_ptr())?,
             terminal,
             sync: GridSync::new()?,
             keys: KeyEncoder::new()?,
@@ -252,7 +256,7 @@ impl GhosttyEmulator {
             emulator.sink.as_userdata(),
         );
         emulator.install_callbacks();
-        emulator.turn_off_unreportable_features();
+        emulator.turn_off_disabled_features();
         emulator.mark_the_default_cursor();
         Ok(emulator)
     }
@@ -393,8 +397,6 @@ impl GhosttyEmulator {
         }
     }
 
-    /// Turns off each compiled-out feature that build info cannot report, so
-    /// it stays off even if a library built with it is ever linked.
     /// Makes the cursor style a program gets when it asks for none (or
     /// resets it, `CSI 0 q`) a hollow block, which no escape sequence
     /// selects: the sync reports it as [`CursorShape::Default`], and the
@@ -402,7 +404,7 @@ impl GhosttyEmulator {
     ///
     /// [`CursorShape::Default`]: plx_emulator::CursorShape::Default
     fn mark_the_default_cursor(&self) {
-        let hollow = sys::GhosttyTerminalCursorStyle::GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW;
+        let hollow = sys::GhosttyCursorStyle::GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW;
         self.set_ptr(
             "ghostty_terminal_set(DEFAULT_CURSOR_STYLE)",
             sys::GhosttyTerminalOption::GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE,
@@ -410,18 +412,54 @@ impl GhosttyEmulator {
         );
     }
 
-    fn turn_off_unreportable_features(&self) {
-        let off = false;
-        for feature in Feature::COMPILED_OUT {
+    /// Turns off every [`Feature::DISABLED`]. Each setting survives a full
+    /// reset (RIS) and carries over to the alternate screen.
+    fn turn_off_disabled_features(&self) {
+        for feature in Feature::DISABLED {
             match feature {
-                // Reported by build info and checked by `verify_build`.
-                Feature::KittyGraphics => {}
-                Feature::GlyphProtocol => self.set_ptr(
-                    "ghostty_terminal_set(GLYPH_PROTOCOL)",
-                    sys::GhosttyTerminalOption::GHOSTTY_TERMINAL_OPT_GLYPH_PROTOCOL,
-                    (&raw const off).cast(),
-                ),
+                Feature::KittyGraphics => {
+                    // A zero storage limit turns the protocol off: no
+                    // images, and no answer even to a query. A zero APC
+                    // budget drops a command at its first payload byte,
+                    // so none is buffered on its way to being ignored.
+                    let no_storage = 0_u64;
+                    self.set_unless_compiled_out(
+                        "ghostty_terminal_set(KITTY_IMAGE_STORAGE_LIMIT)",
+                        sys::GhosttyTerminalOption::GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT,
+                        (&raw const no_storage).cast(),
+                    );
+                    self.set_usize(
+                        "ghostty_terminal_set(APC_MAX_BYTES_KITTY)",
+                        sys::GhosttyTerminalOption::GHOSTTY_TERMINAL_OPT_APC_MAX_BYTES_KITTY,
+                        0,
+                    );
+                }
+                // Off by default; set anyway, so a changed default cannot
+                // turn it on.
+                Feature::GlyphProtocol => {
+                    let off = false;
+                    self.set_ptr(
+                        "ghostty_terminal_set(GLYPH_PROTOCOL)",
+                        sys::GhosttyTerminalOption::GHOSTTY_TERMINAL_OPT_GLYPH_PROTOCOL,
+                        (&raw const off).cast(),
+                    );
+                }
             }
+        }
+    }
+
+    /// As [`Self::set_ptr`], for an option a library built without its
+    /// feature rejects as unsupported: the feature is then off already.
+    fn set_unless_compiled_out(
+        &self,
+        call: &'static str,
+        option: sys::GhosttyTerminalOption,
+        value: *const c_void,
+    ) {
+        // SAFETY: as in `set_ptr`.
+        let result = unsafe { sys::ghostty_terminal_set(self.terminal.as_ptr(), option, value) };
+        if result != sys::GhosttyResult::GHOSTTY_UNSUPPORTED {
+            check_contract(call, result);
         }
     }
 
@@ -503,10 +541,12 @@ impl Emulator for GhosttyEmulator {
         // New output can add, move or drop matches; changed marks change
         // rows libghostty does not report dirty.
         let view = self.view();
-        if self
-            .searcher
-            .refresh(self.terminal.as_ptr(), view, Recount::IfCheap)
-            == Change::Changed
+        if self.searcher.refresh(
+            self.terminal.as_ptr(),
+            &self.formatter,
+            view,
+            Recount::IfCheap,
+        ) == Change::Changed
         {
             self.next_sync = SyncScope::Full;
         }
@@ -571,11 +611,14 @@ impl Emulator for GhosttyEmulator {
         use sys::GhosttyTerminalScrollViewportTag as Tag;
         let rows = |rows: u16| isize::try_from(rows).or_bug("a u16 fits isize on 64-bit targets");
         let (tag, delta) = match scroll {
-            Scroll::Up(n) => (Tag::GHOSTTY_SCROLL_VIEWPORT_DELTA, -rows(n)),
-            Scroll::Down(n) => (Tag::GHOSTTY_SCROLL_VIEWPORT_DELTA, rows(n)),
-            Scroll::Top => (Tag::GHOSTTY_SCROLL_VIEWPORT_TOP, 0),
-            Scroll::Bottom => (Tag::GHOSTTY_SCROLL_VIEWPORT_BOTTOM, 0),
-            Scroll::Prompts(n) => (Tag::GHOSTTY_SCROLL_VIEWPORT_DELTA_PROMPT, isize::from(n)),
+            Scroll::Up(n) => (Tag::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA, -rows(n)),
+            Scroll::Down(n) => (Tag::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA, rows(n)),
+            Scroll::Top => (Tag::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_TOP, 0),
+            Scroll::Bottom => (Tag::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM, 0),
+            Scroll::Prompts(n) => (
+                Tag::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA_PROMPT,
+                isize::from(n),
+            ),
         };
         // `delta` and `delta_prompt` share the union's first word.
         let value = match scroll {
@@ -590,7 +633,9 @@ impl Emulator for GhosttyEmulator {
         // SAFETY: the terminal is live; the field written is the one the tag
         // reads (`delta` for DELTA, `delta_prompt` for DELTA_PROMPT), and the
         // other tags read none.
-        unsafe { sys::ghostty_terminal_scroll_viewport(self.terminal.as_ptr(), behavior) };
+        check_contract("ghostty_terminal_scroll_viewport", unsafe {
+            sys::ghostty_terminal_scroll_viewport(self.terminal.as_ptr(), behavior)
+        });
         // The whole view changed.
         self.next_sync = SyncScope::Full;
     }
@@ -661,7 +706,7 @@ impl Emulator for GhosttyEmulator {
     }
 
     fn selection_text(&mut self, out: &mut Vec<u8>) -> Selection {
-        selection::text(self.terminal.as_ptr(), out)
+        selection::text(self.terminal.as_ptr(), &self.formatter, out)
     }
 
     fn clear_selection(&mut self) {
@@ -671,8 +716,13 @@ impl Emulator for GhosttyEmulator {
 
     fn search(&mut self, needle: &str, options: SearchOptions) {
         let view = self.view();
-        self.searcher
-            .set(self.terminal.as_ptr(), needle, options, view);
+        self.searcher.set(
+            self.terminal.as_ptr(),
+            &self.formatter,
+            needle,
+            options,
+            view,
+        );
         // The matches change look.
         self.next_sync = SyncScope::Full;
     }
@@ -680,7 +730,7 @@ impl Emulator for GhosttyEmulator {
     fn search_select(&mut self, direction: SearchDirection) {
         let view = self.view();
         self.searcher
-            .select(self.terminal.as_ptr(), direction, view);
+            .select(self.terminal.as_ptr(), &self.formatter, direction, view);
         // The view may have moved, and the selected match changes look.
         self.next_sync = SyncScope::Full;
     }
@@ -690,7 +740,7 @@ impl Emulator for GhosttyEmulator {
     }
 
     fn history_text(&mut self, out: &mut Vec<u8>) {
-        selection::all_text(self.terminal.as_ptr(), out);
+        selection::all_text(self.terminal.as_ptr(), &self.formatter, out);
     }
 
     fn compress(&mut self) -> Compression {
@@ -1042,13 +1092,8 @@ unsafe extern "C" fn on_progress_report(
 ) {
     use sys::GhosttyTerminalProgressState as State;
     // SAFETY: the caller's contract.
+    // Its layout is frozen: it never gains fields.
     let report = unsafe { &*report };
-    contract!(
-        report.size
-            >= core::mem::offset_of!(sys::GhosttyTerminalProgressReport, progress)
-                + size_of::<i8>(),
-        "a progress report holds every field plx reads"
-    );
     let percent = match u8::try_from(report.progress) {
         Ok(percent) => {
             Some(Percent::new(percent).or_contract("a progress report's percentage is at most 100"))

@@ -39,7 +39,7 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use crate::Failure;
 
 /// Directories that hold plx's Rust sources.
-const ROOTS: [&str; 3] = ["crates", "xtask", "research"];
+const ROOTS: [&str; 2] = ["crates", "xtask"];
 
 /// The panic-site inventory, relative to the repository root.
 const LOCK: &str = "invariants.lock";

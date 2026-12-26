@@ -1,7 +1,6 @@
 //! What the linked libghostty-vt was built with.
 
 use core::ffi::c_void;
-use core::fmt;
 
 use plx_ghostty_sys as sys;
 
@@ -18,38 +17,24 @@ pub enum Optimize {
     ReleaseFast,
 }
 
-/// A libghostty-vt feature that plx's flake compiles out.
+/// A libghostty-vt feature plx turns off on every terminal.
 ///
-/// The single list of them: flake.nix's `-Dvt-features` must name exactly
-/// these (a test checks), [`verify_build`] refuses a library that reports
-/// one compiled in, and every terminal turns off the ones build info cannot
-/// report. Both are exhaustive matches, so a new feature needs a decision in
-/// each.
+/// The library is Ghostty's stock build, with every feature compiled in;
+/// each terminal turns these off when it is created (an exhaustive match,
+/// so a new feature needs a decision).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
+    /// The Kitty graphics protocol: images need a renderer plx does not
+    /// have, and their storage is memory no pane budget covers.
     KittyGraphics,
-    /// Ghostty's APC glyph protocol. Build info has no query for it.
+    /// Ghostty's APC glyph protocol, which registers custom glyphs only
+    /// Ghostty can draw.
     GlyphProtocol,
 }
 
 impl Feature {
-    /// Every feature plx compiles out.
-    pub const COMPILED_OUT: [Self; 2] = [Self::KittyGraphics, Self::GlyphProtocol];
-
-    /// The feature's `-Dvt-features` token.
-    #[must_use]
-    pub const fn flag(self) -> &'static str {
-        match self {
-            Self::KittyGraphics => "kitty-graphics",
-            Self::GlyphProtocol => "glyph-protocol",
-        }
-    }
-}
-
-impl fmt::Display for Feature {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.flag())
-    }
+    /// Every feature plx turns off.
+    pub const DISABLED: [Self; 2] = [Self::KittyGraphics, Self::GlyphProtocol];
 }
 
 /// Whether a feature is part of the linked library.
@@ -73,13 +58,14 @@ impl From<bool> for Presence {
 /// Build facts of the linked libghostty-vt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuildInfo {
-    /// e.g. `0.1.0-dev+83fb956-nix`.
+    /// e.g. `1.1.0-dev+58deb5f-nix`.
     /// Borrowed from the library's static storage, never copied.
     pub version: &'static str,
     pub optimize: Optimize,
+    /// Compiled in, in the stock build; every terminal turns it off.
     pub kitty_graphics: Presence,
-    /// tmux control mode parsing. Not a `-Dvt-features` token (it follows
-    /// the regex engine), and plx neither needs nor fears it: reported only.
+    /// tmux control mode parsing. plx neither needs nor fears it: reported
+    /// only.
     pub tmux_control_mode: Presence,
 }
 
@@ -137,16 +123,12 @@ pub fn build_info() -> BuildInfo {
     }
 }
 
-/// Reads the build facts and checks them against what plx requires. Call
-/// this once at startup.
-///
-/// The library must be the pinned build plx was compiled against, and every
-/// [`Feature::COMPILED_OUT`] that build info can report must be absent.
+/// Reads the build facts and checks that the library is the pinned build
+/// plx was compiled against. Call this once at startup.
 ///
 /// # Errors
 ///
-/// When the build facts cannot be read, the library is not the pinned build,
-/// or it was built with a feature plx compiles out.
+/// When the library is not the pinned build.
 pub fn verify_build() -> Result<BuildInfo, BuildError> {
     let info = build_info();
     if info.version != sys::LINKED_VERSION {
@@ -154,16 +136,6 @@ pub fn verify_build() -> Result<BuildInfo, BuildError> {
             linked: info.version,
             pinned: sys::LINKED_VERSION,
         });
-    }
-    for feature in Feature::COMPILED_OUT {
-        let compiled_in = match feature {
-            Feature::KittyGraphics => info.kitty_graphics == Presence::CompiledIn,
-            // Not reportable; every terminal turns it off instead.
-            Feature::GlyphProtocol => false,
-        };
-        if compiled_in {
-            return Err(BuildError::CompiledIn(feature));
-        }
     }
     Ok(info)
 }
