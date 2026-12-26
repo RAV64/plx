@@ -70,6 +70,13 @@ impl TextFormatter {
             );
         }
         let formatter = self.0.as_ptr();
+        if out.capacity() == out.len() {
+            // No room to try: one pass into a buffer of the library's own
+            // sizing beats a pass that only measures and a second that
+            // writes (whole-pane text would be formatted twice).
+            self.append_allocated(out);
+            return;
+        }
         loop {
             let len = out.len();
             let spare = out.capacity() - len;
@@ -99,6 +106,34 @@ impl TextFormatter {
             unsafe { out.set_len(len + written) };
             return;
         }
+    }
+
+    /// Appends the formatter's text to `out` through a buffer the library
+    /// sizes and allocates with plx's allocator.
+    fn append_allocated(&self, out: &mut Vec<u8>) {
+        let mut bytes: *mut u8 = ptr::null_mut();
+        let mut len = 0_usize;
+        // SAFETY: the formatter and its terminal are live; the out-pointers
+        // are valid; the buffer is allocated with plx's allocator and freed
+        // with it below.
+        let result = unsafe {
+            sys::ghostty_formatter_format_alloc(
+                self.0.as_ptr(),
+                crate::alloc::rust(),
+                &raw mut bytes,
+                &raw mut len,
+            )
+        };
+        check_contract("ghostty_formatter_format_alloc", result);
+        if bytes.is_null() {
+            // Empty text: nothing was allocated.
+            return;
+        }
+        // SAFETY: on success `bytes` holds `len` initialised bytes, owned by
+        // us until freed.
+        out.extend_from_slice(unsafe { core::slice::from_raw_parts(bytes, len) });
+        // SAFETY: allocated by the call above with this allocator and length.
+        unsafe { sys::ghostty_free(crate::alloc::rust(), bytes, len) };
     }
 
     /// Sets formatter option `option` to `value`.
