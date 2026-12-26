@@ -1,8 +1,8 @@
 //! The user's terminal: raw mode, the modes plx turns on, and their undoing
 //! however the client ends.
 //!
-//! The client talks to its own open description of the terminal (the CLI
-//! opens `/dev/tty`), so it can be non-blocking without touching the
+//! The client talks to its own open description of the controlling terminal,
+//! so it can be non-blocking without touching the
 //! description the user's shell shares. Termios is a property of the
 //! terminal itself: it is saved once, restored on every exit path, and by
 //! the panic hook.
@@ -16,6 +16,88 @@ use plx_client_core::compose::ProgressBars;
 use plx_emulator::GridSize;
 use rustix::io::Errno;
 use rustix::termios::{OptionalActions, Termios};
+
+/// Opens a new file description for the controlling terminal.
+///
+/// # Errors
+/// If the process has no controlling terminal or it cannot be opened.
+pub fn open_controlling() -> Result<OwnedFd, Errno> {
+    use rustix::fs::{Mode, OFlags};
+
+    #[cfg(target_os = "linux")]
+    let path = "/dev/tty";
+    #[cfg(target_os = "macos")]
+    let path = controlling_device()?;
+    rustix::fs::open(
+        path,
+        OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn controlling_device() -> Result<std::path::PathBuf, Errno> {
+    use std::ffi::{CStr, OsStr};
+    use std::mem::MaybeUninit;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::Path;
+
+    // Darwin's /dev/tty alias cannot be registered with kqueue. Query the
+    // controlling device by PID so this also works with redirected stdio.
+    #[expect(
+        unsafe_code,
+        reason = "Darwin libc function missing from the libc crate"
+    )]
+    unsafe extern "C" {
+        fn devname_r(
+            dev: libc::dev_t,
+            kind: libc::mode_t,
+            buffer: *mut libc::c_char,
+            len: libc::c_int,
+        ) -> *mut libc::c_char;
+    }
+
+    let pid = rustix::process::getpid().as_raw_nonzero().get();
+    let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = i32::try_from(size_of::<libc::proc_bsdinfo>()).map_err(|_error| Errno::OVERFLOW)?;
+    // SAFETY: proc_pidinfo can write up to size bytes into info, which is
+    // aligned and large enough for the selected PROC_PIDTBSDINFO flavor.
+    #[expect(
+        unsafe_code,
+        reason = "querying the controlling terminal's device number"
+    )]
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return Err(Errno::NOTTY);
+    }
+    // SAFETY: proc_pidinfo reported writing the entire C structure, which
+    // consists of integers and arrays.
+    #[expect(unsafe_code, reason = "reading the completed process information")]
+    let info = unsafe { info.assume_init() };
+    let dev = info.e_tdev.cast_signed();
+    let mut name = [0_u8; 256];
+    let capacity = i32::try_from(name.len()).map_err(|_error| Errno::OVERFLOW)?;
+    // SAFETY: name points to capacity writable bytes for the duration of
+    // the call. devname_r keeps no pointer beyond this call.
+    #[expect(
+        unsafe_code,
+        reason = "resolving a Darwin character device to its name"
+    )]
+    let result = unsafe { devname_r(dev, libc::S_IFCHR, name.as_mut_ptr().cast(), capacity) };
+    if result.is_null() {
+        return Err(Errno::NOTTY);
+    }
+    let name = CStr::from_bytes_until_nul(&name).map_err(|_error| Errno::NOTTY)?;
+    Ok(Path::new("/dev").join(OsStr::from_bytes(name.to_bytes())))
+}
 
 /// Turned on at attach.
 ///

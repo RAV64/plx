@@ -10,5 +10,6 @@
 mod paths;
 mod pty;
 mod reactor;
+#[cfg(target_os = "linux")]
 mod sched;
 mod subscribe;

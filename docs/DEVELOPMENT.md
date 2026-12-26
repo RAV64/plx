@@ -1,16 +1,20 @@
 # Developing plx
 
-plx is a terminal multiplexer for Linux on x86-64-v3, built on libghostty-vt
-(Ghostty vt-1.1.0, pinned in `flake.nix`).
+plx is a terminal multiplexer for Linux on x86-64-v3 and macOS on Apple
+Silicon, built on libghostty-vt (Ghostty vt-1.1.0, pinned in `flake.nix`).
 
 ## Shape
 
 One daemon per session, one client per attached terminal, talking over a
-Unix socket in `$XDG_RUNTIME_DIR/plx/v1`.
+Unix socket in `$XDG_RUNTIME_DIR/plx/v1`. On macOS, if `XDG_RUNTIME_DIR`
+is unset or empty, plx uses the private directory `/tmp/plx-<uid>-v1`.
+The short path leaves room for 64-character session names in macOS Unix
+socket paths.
 
 - The daemon is a single-threaded mio reactor around a pure, deterministic
   core: `Core::step(now, input, effects)`. Each wake-up handles client input,
-  then budgeted PTY reads, then exits, then a due tick.
+  then budgeted PTY reads, then exits, then a due tick. Linux watches pane
+  exits with pidfds. macOS uses SIGCHLD and checks the daemon's pane PIDs.
 - The daemon sends frames as cell-row deltas, with one frame in flight per
   client. A slow client gets fewer frames, never a queue.
 - The client keeps mirror grids and composes its terminal's output from
@@ -19,7 +23,7 @@ Unix socket in `$XDG_RUNTIME_DIR/plx/v1`.
 | Crate | What it is |
 |---|---|
 | `plx` | The binary: command line, starting and finding daemons, attaching |
-| `plx-daemon` | The reactor, PTYs (rustix, pidfds), socket, log, scheduler slice |
+| `plx-daemon` | The reactor, PTYs, socket, log, Linux scheduler slice |
 | `plx-client` | Raw mode, input parsing, the terminal writer, restore guards |
 | `plx-core` | The session core (`no_std`, no IO, no clock) |
 | `plx-client-core` | The client state machine and compositor (`no_std`) |
@@ -62,7 +66,9 @@ These are enforced by the compiler, clippy, `xtask lint` or the gate:
   These sites are:
   - `plx-ghostty`, the FFI adapter;
   - `plx-emulator/src/cell.rs`, for wire views and AVX2 checks;
-  - `plx-daemon/src/pty.rs`, the pane's `pre_exec`;
+  - `plx-daemon/src/pty.rs`, the pane's `pre_exec` and macOS process info;
+  - `plx-daemon/src/reactor.rs`, macOS Unix socket peer credentials;
+  - `plx-client/src/terminal.rs`, resolving the controlling terminal on macOS;
   - `plx-daemon/src/sched.rs`, for `sched_getattr` and `sched_setattr`;
   - `plx/src/cpu.rs`, for `XGETBV`.
 - **No allocations in steady state on the measured paths.** These are
@@ -74,11 +80,11 @@ These are enforced by the compiler, clippy, `xtask lint` or the gate:
 
 Everything runs inside the flake's dev shell (`nix develop`). It provides:
 
-- the pinned nightly toolchain, building for x86-64-v3 (AVX2 is required;
-  plx-emulator refuses to compile without it, and `.cargo/config.toml` sets
-  it for rustc and rustdoc alike);
+- the pinned nightly toolchain. On Linux, `.cargo/config.toml` targets
+  x86-64-v3 for rustc and rustdoc. Apple Silicon uses the portable cell
+  operations;
 - `cargo-nextest`, `cargo-deny`, `cargo-mutants`;
-- `perf`, `valgrind`, `taskset`;
+- `perf`, `valgrind`, `taskset` on Linux;
 - libclang for the bindings generator;
 - `PLX_GHOSTTY_VT_DIR`, Ghostty's stock ReleaseSafe libghostty-vt build
   from the pinned input; every terminal turns off
@@ -133,10 +139,10 @@ cargo run --manifest-path xtask/Cargo.toml -- lint --bless
 ## Installing
 
 `nix profile add .` installs the `plx` binary (the flake's default
-package): the same nightly and libghostty-vt as the dev shell, built for
-x86-64-v3. The package build skips the test suite, which needs PTYs,
-sockets and a runtime directory the Nix sandbox lacks; run the gate in
-the dev shell before installing.
+package) on either supported platform, using the same nightly and
+libghostty-vt as the dev shell. The package build skips the test suite,
+which needs PTYs, sockets and a runtime directory the Nix sandbox lacks.
+Run the gate in the dev shell before installing.
 
 A running daemon keeps the build it started with, and the protocol version
 does not change with every frame change. After installing a new build, end
@@ -173,7 +179,8 @@ Benches build with line tables (`[profile.bench]`), so profiles map to
 source lines.
 
 The echo bench drives a real daemon with `/bin/sh` panes in a temporary
-directory, so it touches no user session:
+directory, so it touches no user session. On Linux, the benchmark can pin
+its threads and panes with `taskset`:
 
 ```sh
 cargo bench -p plx-daemon --bench echo --no-run
@@ -188,12 +195,12 @@ sessions.
 Facts that hold for the hot paths:
 
 - Scalar Rust over `[u8; 8]` cell arrays does not vectorise, so the bulk
-  cell loops are explicit AVX2.
+  cell loops use explicit AVX2 on x86-64.
 - A nested `#[target_feature]` helper must be `#[inline]`, or it stays a
   call.
 - Hot output paths write runs with one `extend`, not a `push` per byte.
-- libghostty's static archive brings Zig's `memcpy`, which overrides
-  glibc's in every binary that links it.
+- On Linux, libghostty's static archive brings Zig's `memcpy`, which
+  overrides glibc's in every binary that links it.
 - Single-pane ingest is bounded by the kernel's tty path, not by plx.
 
 ## Bumping libghostty

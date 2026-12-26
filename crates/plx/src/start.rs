@@ -32,6 +32,9 @@ pub enum StartError {
         what: &'static str,
         source: io::Error,
     },
+    #[cfg(target_os = "macos")]
+    #[error(transparent)]
+    RuntimeDirectory(#[from] plx_daemon::paths::PathsError),
     #[error("the plx daemon did not start ({status}); its log is {}", log.display())]
     Failed { status: ExitStatus, log: PathBuf },
     #[error(
@@ -52,6 +55,16 @@ const fn io_error(what: &'static str) -> impl FnOnce(io::Error) -> StartError {
 ///
 /// When connecting fails other than by there being no daemon.
 pub fn connect_or_none(paths: &Paths) -> Result<Option<UnixStream>, StartError> {
+    #[cfg(target_os = "macos")]
+    match plx_daemon::paths::check_private(&paths.runtime) {
+        Ok(()) => {}
+        Err(plx_daemon::paths::PathsError::Create { source, .. })
+            if source.kind() == io::ErrorKind::NotFound =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error.into()),
+    }
     match UnixStream::connect(&paths.socket) {
         Ok(stream) => Ok(Some(stream)),
         // No socket, or a dead daemon's: nobody serves the session.

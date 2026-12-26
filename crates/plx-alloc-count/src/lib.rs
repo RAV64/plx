@@ -86,7 +86,7 @@ fn record_free(size: usize) {
 }
 
 #[cfg(not(target_pointer_width = "64"))]
-compile_error!("plx targets 64-bit Linux");
+compile_error!("plx requires a 64-bit target");
 
 /// `usize` to `u64`.
 #[expect(

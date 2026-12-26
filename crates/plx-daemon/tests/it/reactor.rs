@@ -60,6 +60,24 @@ fn config(root: &Path) -> Config {
     }
 }
 
+#[test]
+fn the_daemon_reaps_an_initial_pane_that_exits_immediately() {
+    let root = root("early-exit");
+    let mut config = config(&root);
+    config.program.args = vec!["-c".into(), "exit 0".into()];
+    let daemon = std::thread::spawn(move || run(config));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !daemon.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "the daemon did not reap its first pane"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    daemon.join().unwrap().unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 fn start(root: &Path) -> JoinHandle<Result<(), DaemonError>> {
     let daemon = std::thread::spawn({
         let config = config(root);
@@ -518,6 +536,7 @@ fn a_split_starts_in_the_split_panes_directory() {
     client.pump(|c| c.panes() == 1);
     let dir = root.join("work dir");
     std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
     for c in format!("cd '{}' && echo moved-$((1+1))", dir.display()).chars() {
         client.key(letter(c));
     }

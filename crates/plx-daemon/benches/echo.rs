@@ -185,6 +185,7 @@ fn main() {
         std::fs::write(&hex, random_hex(16 << 20)).expect("the flood file is written");
     }
     // As the plx client asks (the daemon thread asks for its own).
+    #[cfg(target_os = "linux")]
     let _slice = plx_daemon::sched::shorten().expect("a scheduler slice is asked for");
     let mut client = Client::attach(&paths);
     client.pump_until(|c| c.panes() == 1);

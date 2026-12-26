@@ -18,6 +18,9 @@ signal-hook-mio.workspace = true
 termina.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 plx-daemon = { path = "../plx-daemon" }
 plx-ghostty.workspace = true

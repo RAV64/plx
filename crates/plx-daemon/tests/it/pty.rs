@@ -64,10 +64,11 @@ fn the_terminal_is_the_programs_controlling_terminal() {
     )
     .unwrap();
     let out = output(&pty);
-    assert!(out.contains("/dev/pts/"), "{out:?}");
+    assert!(out.starts_with("/dev/"), "{out:?}");
     assert!(out.contains("controlling"), "{out:?}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_program_starts_with_no_blocked_or_ignored_signals() {
     let pty = Pty::spawn(
@@ -121,17 +122,17 @@ fn the_environment_is_passed() {
 #[test]
 fn the_working_directory_is_given_and_followed() {
     let pty = Pty::spawn(
-        &sh("pwd; cd /proc && sleep 0.5"),
+        &sh("pwd; cd /usr/bin && sleep 0.5"),
         size(80, 24),
         &[],
-        Some(std::path::Path::new("/tmp")),
+        Some(std::path::Path::new("/")),
     )
     .unwrap();
     std::thread::sleep(Duration::from_millis(200));
-    // `sleep` is in the foreground, started from /proc.
+    // `sleep` is in the foreground, started from /usr/bin.
     assert_eq!(
         pty.working_directory_or_none(),
-        Some(std::path::PathBuf::from("/proc"))
+        Some(std::path::PathBuf::from("/usr/bin"))
     );
-    assert!(output(&pty).starts_with("/tmp"));
+    assert_eq!(output(&pty).lines().next(), Some("/"));
 }

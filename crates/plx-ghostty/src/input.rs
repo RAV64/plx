@@ -86,6 +86,20 @@ impl KeyEncoder {
                     (&raw const alt_esc_prefix).cast(),
                 ),
             );
+            // The outer terminal has already translated Option into text
+            // or an Alt modifier. An explicit Alt event requests Meta.
+            #[cfg(target_os = "macos")]
+            {
+                let option_as_alt = sys::GhosttyOptionAsAlt::GHOSTTY_OPTION_AS_ALT_TRUE;
+                check_contract(
+                    "ghostty_key_encoder_set(MACOS_OPTION_AS_ALT)",
+                    sys::ghostty_key_encoder_set(
+                        encoder,
+                        sys::GhosttyKeyEncoderOption::GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT,
+                        (&raw const option_as_alt).cast(),
+                    ),
+                );
+            }
             check_contract(
                 "ghostty_key_event_set_action",
                 sys::ghostty_key_event_set_action(event, action(key.action)),

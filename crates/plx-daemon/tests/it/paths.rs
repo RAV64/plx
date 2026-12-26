@@ -48,17 +48,32 @@ fn paths_follow_the_xdg_directories() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
-fn missing_directories_are_errors_not_guesses() {
+fn the_runtime_directory_is_required_on_linux() {
     let name = SessionName::new("main").unwrap();
-    assert!(matches!(
-        Paths::of(&name, &env(None, Some("/s"), None)),
-        Err(PathsError::NoRuntimeDir)
-    ));
-    assert!(matches!(
-        Paths::of(&name, &env(Some(""), Some("/s"), None)),
-        Err(PathsError::NoRuntimeDir)
-    ));
+    for runtime in [None, Some("")] {
+        assert!(matches!(
+            Paths::of(&name, &env(runtime, Some("/s"), None)),
+            Err(PathsError::NoRuntimeDir)
+        ));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_macos_runtime_fallback_fits_the_longest_session_name() {
+    let name = SessionName::new(&"n".repeat(SessionName::MAX_LEN)).unwrap();
+    let env = env(None, Some("/state"), None);
+    let paths = Paths::of(&name, &env).unwrap();
+    assert_eq!(Paths::runtime_dir(&env).unwrap(), paths.runtime);
+    assert!(paths.runtime.starts_with("/tmp"));
+    std::os::unix::net::SocketAddr::from_pathname(&paths.socket).unwrap();
+}
+
+#[test]
+fn the_state_directory_is_required() {
+    let name = SessionName::new("main").unwrap();
     assert!(matches!(
         Paths::of(&name, &env(Some("/r"), None, None)),
         Err(PathsError::NoStateDir)

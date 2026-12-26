@@ -119,7 +119,7 @@ pub(crate) const fn widen(value: u32) -> usize {
     value as usize
 }
 
-const _: () = assert!(usize::BITS >= u32::BITS, "plx targets 64-bit Linux");
+const _: () = assert!(usize::BITS >= u32::BITS, "plx requires a 64-bit target");
 
 /// A header `#define` (bindgen types them all `u32`) as the `u16` the C API
 /// takes. Checked to fit at compile time, so mirrored constants are derived

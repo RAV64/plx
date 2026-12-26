@@ -38,12 +38,30 @@ fn session(root: &Path) -> Paths {
 
 /// A pseudoterminal standing in for the user's terminal: (master, slave).
 fn terminal(cols: u16, rows: u16) -> (OwnedFd, OwnedFd) {
-    let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
+    let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY;
+    #[cfg(target_os = "linux")]
+    let flags = flags | OpenptFlags::CLOEXEC;
     let master = rustix::pty::openpt(flags).unwrap();
     rustix::pty::grantpt(&master).unwrap();
     rustix::pty::unlockpt(&master).unwrap();
+    #[cfg(target_os = "linux")]
+    let slave = rustix::pty::ioctl_tiocgptpeer(&master, flags).unwrap();
+    #[cfg(target_os = "macos")]
+    let slave = {
+        use rustix::fs::{Mode, OFlags};
+        use rustix::io::{FdFlags, fcntl_setfd};
+
+        fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
+        let name = rustix::pty::ptsname(&master, Vec::new()).unwrap();
+        rustix::fs::open(
+            name.as_c_str(),
+            OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap()
+    };
     rustix::termios::tcsetwinsize(
-        &master,
+        &slave,
         Winsize {
             ws_row: rows,
             ws_col: cols,
@@ -52,7 +70,6 @@ fn terminal(cols: u16, rows: u16) -> (OwnedFd, OwnedFd) {
         },
     )
     .unwrap();
-    let slave = rustix::pty::ioctl_tiocgptpeer(&master, flags).unwrap();
     rustix::io::ioctl_fionbio(&master, true).unwrap();
     (master, slave)
 }

@@ -283,5 +283,6 @@ fn a_session_that_cannot_start_says_why() {
         shown.contains("must be owned by you and private"),
         "{shown}"
     );
+    #[cfg(target_os = "linux")]
     assert!(shown.contains("the plx daemon did not start"), "{shown}");
 }

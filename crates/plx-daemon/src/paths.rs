@@ -96,7 +96,7 @@ pub enum PathsError {
 /// A session's files.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Paths {
-    /// `$XDG_RUNTIME_DIR/plx/v{PROTOCOL_VERSION}`: private.
+    /// Private socket directory, from XDG or the macOS per-user fallback.
     pub runtime: PathBuf,
     pub socket: PathBuf,
     pub lock: PathBuf,
@@ -113,14 +113,7 @@ impl Paths {
     ///
     /// When the environment names no runtime or state directory.
     pub fn of(name: &SessionName, env: &Env) -> Result<Self, PathsError> {
-        let runtime_dir = env
-            .runtime_dir
-            .as_ref()
-            .filter(|dir| !dir.is_empty())
-            .ok_or(PathsError::NoRuntimeDir)?;
-        let runtime = Path::new(runtime_dir)
-            .join("plx")
-            .join(format!("v{PROTOCOL_VERSION}"));
+        let runtime = Self::runtime_dir(env)?;
         let state_home = match env.state_home.as_ref().filter(|dir| !dir.is_empty()) {
             Some(dir) => PathBuf::from(dir),
             // The XDG Base Directory spec's own default.
@@ -148,14 +141,19 @@ impl Paths {
     ///
     /// When the environment names no runtime directory.
     pub fn runtime_dir(env: &Env) -> Result<PathBuf, PathsError> {
-        let dir = env
-            .runtime_dir
-            .as_ref()
-            .filter(|dir| !dir.is_empty())
-            .ok_or(PathsError::NoRuntimeDir)?;
-        Ok(Path::new(dir)
-            .join("plx")
-            .join(format!("v{PROTOCOL_VERSION}")))
+        if let Some(dir) = env.runtime_dir.as_ref().filter(|dir| !dir.is_empty()) {
+            return Ok(Path::new(dir)
+                .join("plx")
+                .join(format!("v{PROTOCOL_VERSION}")));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // Keep space for a 64-byte session name in sockaddr_un.
+            let uid = rustix::process::getuid().as_raw();
+            Ok(PathBuf::from(format!("/tmp/plx-{uid}-v{PROTOCOL_VERSION}")))
+        }
+        #[cfg(not(target_os = "macos"))]
+        Err(PathsError::NoRuntimeDir)
     }
 
     /// Creates the runtime and state directories if needed, and checks the
@@ -186,12 +184,18 @@ impl Paths {
 ///
 /// When it is not, or cannot be read.
 pub fn check_private(path: &Path) -> Result<(), PathsError> {
-    let meta = fs::metadata(path).map_err(|source| PathsError::Create {
+    // The macOS fallback lives in a shared directory, so its final
+    // component must be a real directory owned by this user.
+    #[cfg(target_os = "macos")]
+    let metadata = fs::symlink_metadata(path);
+    #[cfg(target_os = "linux")]
+    let metadata = fs::metadata(path);
+    let meta = metadata.map_err(|source| PathsError::Create {
         path: path.into(),
         source,
     })?;
     let me = rustix::process::getuid().as_raw();
-    if meta.uid() != me || meta.mode() & 0o077 != 0 {
+    if !meta.is_dir() || meta.uid() != me || meta.mode() & 0o077 != 0 {
         return Err(PathsError::NotPrivate {
             path: path.into(),
             uid: meta.uid(),

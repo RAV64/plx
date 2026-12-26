@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read as _, Write as _};
 use std::num::{NonZeroI32, NonZeroU32};
+#[cfg(target_os = "macos")]
+use std::os::fd::AsRawFd as _;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -39,6 +41,8 @@ use plx_protocol::client::{Request, decode};
 use plx_protocol::framing::{MAX_CLIENT_MESSAGE, split};
 use plx_protocol::hello::{HELLO, check_hello};
 use plx_protocol::server::encode_outgoing;
+#[cfg(target_os = "macos")]
+use signal_hook::consts::signal::SIGCHLD;
 use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook_mio::v1_0::Signals;
 
@@ -65,6 +69,7 @@ const SIGNALS: Token = Token(1);
 const KIND_SHIFT: u32 = 60;
 const KIND_CONN: usize = 1;
 const KIND_PTY: usize = 2;
+#[cfg(target_os = "linux")]
 const KIND_PIDFD: usize = 3;
 
 /// How much history a pane keeps unless configured: 10 MiB (5.9k rows at
@@ -227,6 +232,7 @@ pub const SESSION_VAR: &str = "PLX_SESSION";
 fn core_spawn_error(error: &SpawnError) -> CoreSpawnError {
     let (stage, errno) = match error {
         SpawnError::Pty(errno) => (SpawnStage::OpenPty, errno.raw_os_error()),
+        #[cfg(target_os = "linux")]
         SpawnError::Pidfd(errno) => (SpawnStage::Fork, errno.raw_os_error()),
         // std reports exec failures with their errno; an error without one
         // (an argument with a NUL byte) is an invalid argument.
@@ -262,19 +268,19 @@ fn start(
             return Err(core_spawn_error(&error));
         }
     };
-    let registered = registry
-        .register(
-            &mut SourceFd(&pty.master_fd()),
-            token(KIND_PTY, pane.get()),
-            Interest::READABLE | Interest::WRITABLE,
+    let registered = registry.register(
+        &mut SourceFd(&pty.master_fd()),
+        token(KIND_PTY, pane.get()),
+        Interest::READABLE | Interest::WRITABLE,
+    );
+    #[cfg(target_os = "linux")]
+    let registered = registered.and_then(|()| {
+        registry.register(
+            &mut SourceFd(&pty.pidfd()),
+            token(KIND_PIDFD, pane.get()),
+            Interest::READABLE,
         )
-        .and_then(|()| {
-            registry.register(
-                &mut SourceFd(&pty.pidfd()),
-                token(KIND_PIDFD, pane.get()),
-                Interest::READABLE,
-            )
-        });
+    });
     match registered {
         Ok(()) => {
             let pid = u32::try_from(pty.pid().as_raw_nonzero().get())
@@ -285,17 +291,38 @@ fn start(
         Err(error) => {
             tracing::error!(?pane, %error, "registering a pane with the reactor");
             // The program must not outlive its pane.
-            if let Err(error) = pty.kill() {
-                tracing::warn!(?pane, %error, "killing an unregistered pane");
-            }
+            pty.abort_spawn();
             Err(CoreSpawnError {
                 stage: SpawnStage::Fork,
                 errno: error
                     .raw_os_error()
                     .and_then(NonZeroI32::new)
-                    .or_bug("epoll errors carry an errno"),
+                    .or_bug("poll registration errors carry an errno"),
             })
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    Ok(rustix::net::sockopt::socket_peercred(stream)?.uid.as_raw())
+}
+
+#[cfg(target_os = "macos")]
+fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    let mut uid = 0;
+    let mut gid = 0;
+    // SAFETY: stream owns a connected Unix socket and both pointers refer
+    // to writable values of the types getpeereid expects.
+    #[expect(
+        unsafe_code,
+        reason = "getting a Darwin Unix socket peer's credentials"
+    )]
+    let result = unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) };
+    if result == 0 {
+        Ok(uid)
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -647,6 +674,19 @@ fn lock_session(paths: &Paths) -> Result<std::fs::File, DaemonError> {
     Ok(lock)
 }
 
+fn register_signals(registry: &Registry) -> Result<Signals, DaemonError> {
+    let mut signals =
+        Signals::new([SIGTERM, SIGINT, SIGHUP]).map_err(io_error("installing signal handlers"))?;
+    #[cfg(target_os = "macos")]
+    signals
+        .add_signal(SIGCHLD)
+        .map_err(io_error("installing the child exit handler"))?;
+    registry
+        .register(&mut signals, SIGNALS, Interest::READABLE)
+        .map_err(io_error("registering signals"))?;
+    Ok(signals)
+}
+
 /// Runs a session's daemon until the session ends or a terminating signal.
 ///
 /// # Errors
@@ -663,6 +703,7 @@ pub fn run(config: Config) -> Result<(), DaemonError> {
         ready,
     } = config;
     // Echo comes before a busy program's slice runs out (crate::sched).
+    #[cfg(target_os = "linux")]
     match crate::sched::shorten() {
         Ok(crate::sched::Slice::Short) => {
             tracing::debug!(ns = crate::sched::SLICE_NS, "a short scheduler slice");
@@ -691,11 +732,7 @@ pub fn run(config: Config) -> Result<(), DaemonError> {
     poll.registry()
         .register(&mut listener, LISTENER, Interest::READABLE)
         .map_err(io_error("registering the socket"))?;
-    let mut signals =
-        Signals::new([SIGTERM, SIGINT, SIGHUP]).map_err(io_error("installing signal handlers"))?;
-    poll.registry()
-        .register(&mut signals, SIGNALS, Interest::READABLE)
-        .map_err(io_error("registering signals"))?;
+    let signals = register_signals(poll.registry())?;
     let mut io = Io {
         registry: poll
             .registry()
@@ -799,6 +836,20 @@ impl Reactor {
         }
     }
 
+    fn handle_signals(&mut self, #[cfg(target_os = "macos")] exited: &mut Vec<PaneId>) {
+        for signal in self.signals.pending() {
+            #[cfg(target_os = "macos")]
+            if signal == SIGCHLD {
+                // SIGCHLD can coalesce. Check every pane's child while
+                // leaving unrelated children to their owners.
+                exited.extend(self.io.panes.keys().copied());
+                continue;
+            }
+            tracing::info!(signal, "terminating signal");
+            self.signalled = Over::Yes;
+        }
+    }
+
     fn serve(&mut self) -> Result<(), DaemonError> {
         let mut events = Events::with_capacity(256);
         let mut readable_conns = Vec::new();
@@ -820,12 +871,10 @@ impl Reactor {
             for event in &events {
                 match event.token() {
                     LISTENER => accept = true,
-                    SIGNALS => {
-                        for signal in self.signals.pending() {
-                            tracing::info!(signal, "terminating signal");
-                            self.signalled = Over::Yes;
-                        }
-                    }
+                    SIGNALS => self.handle_signals(
+                        #[cfg(target_os = "macos")]
+                        &mut exited,
+                    ),
                     token => match id_of(token) {
                         (KIND_CONN, id) => {
                             let Some(&client) = self.io.client_ids.get(&id) else {
@@ -858,6 +907,7 @@ impl Reactor {
                                 }
                             }
                         }
+                        #[cfg(target_os = "linux")]
                         (KIND_PIDFD, id) => {
                             if let Some(&pane) = self.io.pane_ids.get(&id) {
                                 exited.push(pane);
@@ -909,10 +959,10 @@ impl Reactor {
                 }
             };
             // Only this user may talk to the session.
-            match rustix::net::sockopt::socket_peercred(&stream) {
-                Ok(cred) if cred.uid == rustix::process::getuid() => {}
-                Ok(cred) => {
-                    tracing::warn!(uid = cred.uid.as_raw(), "refused a client of another user");
+            match peer_uid(&stream) {
+                Ok(uid) if uid == rustix::process::getuid().as_raw() => {}
+                Ok(uid) => {
+                    tracing::warn!(uid, "refused a client of another user");
                     continue;
                 }
                 Err(error) => {
@@ -1150,7 +1200,7 @@ impl Reactor {
         self.order = order;
     }
 
-    /// Collects exits of programs whose pidfd became readable.
+    /// Collects exits after an OS notification.
     fn reap(&mut self, exited: &[PaneId]) {
         let now = self.now();
         for &pane in exited {
@@ -1170,7 +1220,12 @@ impl Reactor {
             self.io.remove_history(pane);
             if let Some(io) = self.io.panes.remove(&pane) {
                 self.io.pane_ids.remove(&pane.get());
-                for fd in [io.pty.master_fd(), io.pty.pidfd()] {
+                let fds = [
+                    io.pty.master_fd(),
+                    #[cfg(target_os = "linux")]
+                    io.pty.pidfd(),
+                ];
+                for fd in fds {
                     if let Err(error) = self.poll.registry().deregister(&mut SourceFd(&fd)) {
                         tracing::warn!(?pane, %error, "deregistering a pane");
                     }

@@ -4,7 +4,7 @@
 #
 # Linking uses rustc's default rust-lld on x86_64-unknown-linux-gnu.
 
-[build]
+[target.'cfg(target_arch = "x86_64")']
 # plx requires x86-64-v3: AVX2, BMI1/2, FMA, MOVBE (Intel Haswell, AMD
 # Excavator/Zen and later). Hot loops are written and measured against it.
 rustflags = ["-C", "target-cpu=x86-64-v3"]

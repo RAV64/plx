@@ -1,7 +1,7 @@
 # cargo-deny: dependency policy enforced in CI.
 
 [graph]
-targets = ["x86_64-unknown-linux-gnu"]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
 
 [advisories]
 yanked = "deny"

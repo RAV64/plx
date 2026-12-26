@@ -3,15 +3,13 @@
 //! messages and decides the exit status.
 
 use std::fmt;
-use std::fs::OpenOptions;
 use std::io::{self, Write as _};
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use plx::cli::{self, CliEnv, CliError, Invocation};
 use plx::config::{self, ConfigFileError, Created};
+#[cfg(target_arch = "x86_64")]
 use plx::cpu;
 use plx::daemon::{self, ServeError};
 use plx::start::{self, StartError, Started};
@@ -24,6 +22,7 @@ use plx_daemon::paths::{Env, Paths, PathsError, SessionName};
 use plx_daemon::reactor::SESSION_VAR;
 
 fn main() -> ExitCode {
+    #[cfg(target_arch = "x86_64")]
     if let Some(missing) = cpu::first_missing_or_none() {
         cpu::report(missing);
         return ExitCode::FAILURE;
@@ -167,15 +166,7 @@ fn attach(name: SessionName, reach: Reach) -> Result<ExitCode, MainError> {
     session::greet(&mut stream)?;
     // The client's own description of the terminal, so it can be made
     // non-blocking without touching the one the shell shares.
-    let tty: OwnedFd = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc_flags(
-            rustix::fs::OFlags::NOCTTY | rustix::fs::OFlags::CLOEXEC,
-        ))
-        .open("/dev/tty")
-        .map_err(MainError::NoTerminal)?
-        .into();
+    let tty = terminal::open_controlling().map_err(|error| MainError::NoTerminal(error.into()))?;
     terminal::install_panic_hook();
     let term = std::env::var_os("TERM");
     let colorterm = std::env::var_os("COLORTERM");
@@ -188,6 +179,7 @@ fn attach(name: SessionName, reach: Reach) -> Result<ExitCode, MainError> {
     // Keys reach the daemon before a busy program's slice runs out
     // (plx_daemon::sched). The daemon was started before this, so it asks
     // for its own.
+    #[cfg(target_os = "linux")]
     match plx_daemon::sched::shorten() {
         // Without it plx works as before, only with a longer tail under
         // load: nothing to tell the user in the terminal it draws.
@@ -216,11 +208,6 @@ fn attach(name: SessionName, reach: Reach) -> Result<ExitCode, MainError> {
         Outcome::Signalled => Ok(ExitCode::FAILURE),
         Outcome::DaemonLost => Err(MainError::DaemonLost(paths.log)),
     }
-}
-
-/// `OpenOptionsExt::custom_flags` takes the C flags as an `i32`.
-const fn libc_flags(flags: rustix::fs::OFlags) -> i32 {
-    flags.bits().cast_signed()
 }
 
 /// `plx <command>`.

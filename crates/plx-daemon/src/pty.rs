@@ -2,8 +2,8 @@
 //!
 //! The master is non-blocking and read in budgets by the reactor. The child
 //! runs in its own session with the slave as its controlling terminal, and
-//! is watched through a pidfd: its exit makes the pidfd readable and is
-//! collected with `waitid`, so there is no SIGCHLD and no pid reuse race.
+//! is reaped by the daemon after an exit notification (pidfd on Linux,
+//! SIGCHLD on macOS).
 
 use std::ffi::OsString;
 use std::io;
@@ -17,7 +17,9 @@ use plx_bug::OrBug as _;
 use plx_core::event::ExitStatus;
 use plx_emulator::GridSize;
 use rustix::io::Errno;
-use rustix::process::{Pid, PidfdFlags, Signal, WaitId, WaitIdOptions};
+#[cfg(target_os = "linux")]
+use rustix::process::PidfdFlags;
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 use rustix::pty::OpenptFlags;
 use rustix::termios::Winsize;
 
@@ -35,6 +37,7 @@ pub enum SpawnError {
     Pty(Errno),
     #[error("starting the program: {0}")]
     Start(io::Error),
+    #[cfg(target_os = "linux")]
     #[error("watching the program: {0}")]
     Pidfd(Errno),
 }
@@ -54,6 +57,7 @@ pub enum Read {
 pub struct Pty {
     master: OwnedFd,
     pid: Pid,
+    #[cfg(target_os = "linux")]
     pidfd: OwnedFd,
 }
 
@@ -64,6 +68,80 @@ const fn winsize(size: GridSize) -> Winsize {
         ws_xpixel: 0,
         ws_ypixel: 0,
     }
+}
+
+fn open_pair(size: GridSize) -> Result<(OwnedFd, OwnedFd), Errno> {
+    let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY;
+    #[cfg(target_os = "linux")]
+    let flags = flags | OpenptFlags::CLOEXEC;
+    let master = rustix::pty::openpt(flags)?;
+    #[cfg(target_os = "macos")]
+    rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC)?;
+    rustix::pty::grantpt(&master)?;
+    rustix::pty::unlockpt(&master)?;
+    #[cfg(target_os = "linux")]
+    let slave = {
+        rustix::termios::tcsetwinsize(&master, winsize(size))?;
+        rustix::pty::ioctl_tiocgptpeer(&master, flags)?
+    };
+    #[cfg(target_os = "macos")]
+    let slave = {
+        use rustix::fs::{Mode, OFlags};
+
+        let name = rustix::pty::ptsname(&master, Vec::new())?;
+        rustix::fs::open(
+            name.as_c_str(),
+            OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?
+    };
+    #[cfg(target_os = "macos")]
+    rustix::termios::tcsetwinsize(&slave, winsize(size))?;
+    Ok((master, slave))
+}
+
+#[cfg(target_os = "linux")]
+fn working_directory(pid: Pid) -> io::Result<PathBuf> {
+    std::fs::read_link(format!("/proc/{}/cwd", pid.as_raw_nonzero()))
+}
+
+#[cfg(target_os = "macos")]
+fn working_directory(pid: Pid) -> Option<PathBuf> {
+    use std::mem::MaybeUninit;
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let mut info = MaybeUninit::<libc::proc_vnodepathinfo>::uninit();
+    let Ok(size) = i32::try_from(size_of::<libc::proc_vnodepathinfo>()) else {
+        return None;
+    };
+    // SAFETY: proc_pidinfo writes at most size bytes into info, whose
+    // storage is aligned and big enough for PROC_PIDVNODEPATHINFO.
+    #[expect(unsafe_code, reason = "querying a Darwin process's working directory")]
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid.as_raw_nonzero().get(),
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return None;
+    }
+    // SAFETY: Darwin reported writing the entire C structure, which holds
+    // only integers and arrays.
+    #[expect(unsafe_code, reason = "reading the completed proc_pidinfo result")]
+    let info = unsafe { info.assume_init() };
+    let path: Vec<u8> = info
+        .pvi_cdir
+        .vip_path
+        .into_iter()
+        .flatten()
+        .take_while(|&byte| byte != 0)
+        .map(i8::cast_unsigned)
+        .collect();
+    (!path.is_empty()).then(|| PathBuf::from(OsString::from_vec(path)))
 }
 
 impl Pty {
@@ -78,13 +156,8 @@ impl Pty {
         env: &[(&str, &str)],
         cwd: Option<&Path>,
     ) -> Result<Self, SpawnError> {
-        let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
-        let master = rustix::pty::openpt(flags).map_err(SpawnError::Pty)?;
-        rustix::pty::grantpt(&master).map_err(SpawnError::Pty)?;
-        rustix::pty::unlockpt(&master).map_err(SpawnError::Pty)?;
-        rustix::termios::tcsetwinsize(&master, winsize(size)).map_err(SpawnError::Pty)?;
-        // The slave straight from the master: no path, no race.
-        let slave = rustix::pty::ioctl_tiocgptpeer(&master, flags).map_err(SpawnError::Pty)?;
+        let (master, slave) = open_pair(size).map_err(SpawnError::Pty)?;
+        rustix::io::ioctl_fionbio(&master, true).map_err(SpawnError::Pty)?;
         let stdio = |fd: &OwnedFd| fd.try_clone().map(Stdio::from).map_err(SpawnError::Start);
         let mut command = Command::new(&program.path);
         command
@@ -111,6 +184,7 @@ impl Pty {
                 rustix::process::ioctl_tiocsctty(rustix::stdio::stdin())?;
                 // The daemon's short slice is for its own latency, not the
                 // program's (crate::sched).
+                #[cfg(target_os = "linux")]
                 match crate::sched::reset() {
                     // Not worth failing the program over: it runs with the
                     // daemon's slice then.
@@ -122,13 +196,20 @@ impl Pty {
         let child = command.spawn().map_err(SpawnError::Start)?;
         drop(slave);
         let pid = Pid::from_child(&child);
-        // The child is reaped through the pidfd; `Child` has nothing left
-        // to do (dropping it neither waits nor kills).
-        drop(child);
-        let pidfd =
-            rustix::process::pidfd_open(pid, PidfdFlags::NONBLOCK).map_err(SpawnError::Pidfd)?;
-        rustix::io::ioctl_fionbio(&master, true).map_err(SpawnError::Pty)?;
-        Ok(Self { master, pid, pidfd })
+        #[cfg(target_os = "linux")]
+        let pidfd = match rustix::process::pidfd_open(pid, PidfdFlags::NONBLOCK) {
+            Ok(fd) => fd,
+            Err(error) => {
+                terminate_unregistered(pid);
+                return Err(SpawnError::Pidfd(error));
+            }
+        };
+        Ok(Self {
+            master,
+            pid,
+            #[cfg(target_os = "linux")]
+            pidfd,
+        })
     }
 
     #[must_use]
@@ -154,8 +235,7 @@ impl Pty {
         [rustix::termios::tcgetpgrp(&self.master), Ok(self.pid)]
             .into_iter()
             .flatten()
-            .flat_map(|pid| std::fs::read_link(format!("/proc/{}/cwd", pid.as_raw_nonzero())))
-            .next()
+            .find_map(|pid| working_directory(pid).into_iter().next())
     }
 
     /// The master, to wait on outside a reactor (benchmarks).
@@ -166,6 +246,7 @@ impl Pty {
 
     /// The pidfd, readable once the program exits.
     #[must_use]
+    #[cfg(target_os = "linux")]
     pub fn pidfd(&self) -> RawFd {
         self.pidfd.as_raw_fd()
     }
@@ -225,16 +306,27 @@ impl Pty {
         rustix::process::kill_process_group(self.pid, Signal::KILL)
     }
 
-    /// The program's exit, once its pidfd is readable; `None` while it runs.
+    /// Kills and reaps a program that could not be registered with the reactor.
+    pub(crate) fn abort_spawn(&self) {
+        terminate_unregistered(self.pid);
+    }
+
+    /// The program's exit, or `None` while it runs.
     ///
     /// # Errors
     ///
     /// When `waitid` fails.
     pub fn exit_status_or_none(&self) -> Result<Option<ExitStatus>, Errno> {
-        let status = rustix::process::waitid(
-            WaitId::PidFd(self.pidfd.as_fd()),
-            WaitIdOptions::EXITED | WaitIdOptions::NOHANG,
-        )?;
+        let status = loop {
+            #[cfg(target_os = "linux")]
+            let id = WaitId::PidFd(self.pidfd.as_fd());
+            #[cfg(target_os = "macos")]
+            let id = WaitId::Pid(self.pid);
+            match rustix::process::waitid(id, WaitIdOptions::EXITED | WaitIdOptions::NOHANG) {
+                Err(Errno::INTR) => {}
+                result => break result?,
+            }
+        };
         Ok(status.map(
             |status| match (status.exit_status(), status.terminating_signal()) {
                 (Some(code), _) => ExitStatus::Code(
@@ -245,8 +337,27 @@ impl Pty {
                         .map_or(None, NonZeroU8::new)
                         .or_bug("the kernel reports signals 1 to 64"),
                 ),
-                (None, None) => plx_bug::bug!("waitid with EXITED reports an exit or a signal"),
+                (None, None) => plx_bug::bug!("waiting for an exit reports an exit or a signal"),
             },
         ))
+    }
+}
+
+fn terminate_unregistered(pid: Pid) {
+    if let Err(error) = rustix::process::kill_process_group(pid, Signal::KILL)
+        && error != Errno::SRCH
+    {
+        tracing::warn!(?pid, %error, "killing an unregistered pane");
+        return;
+    }
+    loop {
+        match rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty()) {
+            Ok(_) => return,
+            Err(Errno::INTR) => {}
+            Err(error) => {
+                tracing::warn!(?pid, %error, "collecting an unregistered pane's exit");
+                return;
+            }
+        }
     }
 }

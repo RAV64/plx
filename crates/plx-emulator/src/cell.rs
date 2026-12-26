@@ -560,9 +560,12 @@ impl Cell {
     /// ([`Cell::is_plain`]): a run the compositor writes as one byte each.
     #[must_use]
     #[inline]
-    #[expect(
-        unsafe_code,
-        reason = "calling the AVX2 scan, which needs only what this build enables"
+    #[cfg_attr(
+        target_feature = "avx2",
+        expect(
+            unsafe_code,
+            reason = "calling the AVX2 scan, which needs only what this build enables"
+        )
     )]
     pub fn plain_run(cells: &[Self], style: StyleId) -> usize {
         #[cfg(target_feature = "avx2")]

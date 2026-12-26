@@ -418,7 +418,7 @@ fn span_of<'a, T>(arena: &'a [T], spans: &[Option<(u32, u32)>], id: u32) -> Opti
 }
 
 #[cfg(not(target_pointer_width = "64"))]
-compile_error!("plx targets 64-bit Linux");
+compile_error!("plx requires a 64-bit target");
 
 /// `u32` to `usize`.
 #[expect(

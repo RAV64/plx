@@ -458,6 +458,7 @@ version = "0.1.0"
 name = "plx-client"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "mio",
  "plx-bug",
  "plx-client-core",
